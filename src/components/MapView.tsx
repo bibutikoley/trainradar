@@ -22,7 +22,8 @@ import {
   type TrainRuntime,
 } from '../lib/engine';
 import { formatDelayMinutes, formatEta } from '../lib/format';
-import { round } from '../lib/geo';
+import { circlePolygon, round } from '../lib/geo';
+import type { DeviceLocationFix } from '../lib/types';
 
 export interface MapApi {
   zoomIn: () => void;
@@ -38,6 +39,10 @@ interface MapViewProps {
   visibleCats: Set<number>;
   basemap: 'dark' | 'light';
   follow: boolean;
+  /** Opt-in device location fix (null when location sharing is off). */
+  userFix: DeviceLocationFix | null;
+  /** Increment to fly the camera to the user's device location. */
+  centerUserNonce: number;
   apiRef: React.MutableRefObject<MapApi | null>;
   onSelectTrain: (id: string) => void;
   onMapDrag: () => void;
@@ -123,6 +128,8 @@ export function MapView({
   visibleCats,
   basemap,
   follow,
+  userFix,
+  centerUserNonce,
   apiRef,
   onSelectTrain,
   onMapDrag,
@@ -143,6 +150,9 @@ export function MapView({
   onSelectTrainRef.current = onSelectTrain;
   const onMapDragRef = useRef(onMapDrag);
   onMapDragRef.current = onMapDrag;
+  const userFixRef = useRef<DeviceLocationFix | null>(userFix);
+  userFixRef.current = userFix;
+  const hadUserFixRef = useRef(false);
 
   const removeSelectedMarker = () => {
     markerRef.current?.remove();
@@ -309,6 +319,39 @@ export function MapView({
         },
       });
 
+      // ---- opt-in device location (blue dot + accuracy circle) ----
+      map.addSource('user-accuracy', { type: 'geojson', data: EMPTY_FC() });
+      map.addLayer({
+        id: 'user-accuracy-fill',
+        type: 'fill',
+        source: 'user-accuracy',
+        paint: { 'fill-color': '#38bdf8', 'fill-opacity': 0.1 },
+      });
+      map.addLayer({
+        id: 'user-accuracy-line',
+        type: 'line',
+        source: 'user-accuracy',
+        paint: { 'line-color': '#38bdf8', 'line-opacity': 0.4, 'line-width': 1.2 },
+      });
+      map.addSource('user-dot', { type: 'geojson', data: EMPTY_FC() });
+      map.addLayer({
+        id: 'user-dot-glow',
+        type: 'circle',
+        source: 'user-dot',
+        paint: { 'circle-radius': 16, 'circle-color': '#38bdf8', 'circle-opacity': 0.18 },
+      });
+      map.addLayer({
+        id: 'user-dot',
+        type: 'circle',
+        source: 'user-dot',
+        paint: {
+          'circle-radius': 6,
+          'circle-color': '#38bdf8',
+          'circle-stroke-width': 2.5,
+          'circle-stroke-color': '#ffffff',
+        },
+      });
+
       // ---- interactions ----
       map.on('click', 'trains-arrows', (e) => {
         const id = e.features?.[0]?.properties?.id;
@@ -383,6 +426,58 @@ export function MapView({
     }
     void source.setData({ type: 'FeatureCollection', features });
   }, [snapshot, visibleCats, ready]);
+
+  // ---- opt-in device location layers + auto-center on first fix ----
+  useEffect(() => {
+    if (!ready) return;
+    const map = mapRef.current;
+    if (!map) return;
+    const accSrc = map.getSource('user-accuracy') as GeoJSONSource | undefined;
+    const dotSrc = map.getSource('user-dot') as GeoJSONSource | undefined;
+    if (!accSrc || !dotSrc) return;
+    if (!userFix) {
+      hadUserFixRef.current = false;
+      void accSrc.setData(EMPTY_FC());
+      void dotSrc.setData(EMPTY_FC());
+      return;
+    }
+    const radiusKm = Math.max(0.02, Math.min(80, userFix.accuracyM / 1000));
+    const ring = circlePolygon(userFix.lat, userFix.lon, radiusKm);
+    void accSrc.setData({
+      type: 'Feature',
+      properties: {},
+      geometry: { type: 'Polygon', coordinates: [ring] },
+    } as GeoJSON.Feature);
+    void dotSrc.setData({
+      type: 'Feature',
+      properties: {},
+      geometry: { type: 'Point', coordinates: [round(userFix.lon, 5), round(userFix.lat, 5)] },
+    } as GeoJSON.Feature);
+    if (!hadUserFixRef.current) {
+      hadUserFixRef.current = true;
+      map.flyTo({
+        center: [userFix.lon, userFix.lat],
+        zoom: Math.max(map.getZoom(), 9.8),
+        padding: viewPadding(),
+        duration: 1300,
+        essential: true,
+      });
+    }
+  }, [ready, userFix]);
+
+  useEffect(() => {
+    if (!ready || centerUserNonce === 0) return;
+    const map = mapRef.current;
+    const f = userFixRef.current;
+    if (!map || !f) return;
+    map.flyTo({
+      center: [f.lon, f.lat],
+      zoom: Math.max(map.getZoom(), 10),
+      padding: viewPadding(),
+      duration: 1100,
+      essential: true,
+    });
+  }, [centerUserNonce, ready]);
 
   // ---- basemap switching ----
   useEffect(() => {
@@ -598,11 +693,15 @@ export function MapView({
           </div>
           <div className="mt-1 flex items-center gap-1.5 pl-4 text-[11px] text-white/60">
             <span>{tooltip}</span>
-            {hoverLive.live && (
+            {hoverLive.live?.gps ? (
+              <span className="shrink-0 rounded border border-sky-400/30 bg-sky-400/10 px-1 py-px text-[7.5px] font-bold uppercase tracking-[0.1em] text-sky-200">
+                GPS · device
+              </span>
+            ) : hoverLive.live ? (
               <span className="shrink-0 rounded border border-emerald-400/25 bg-emerald-400/10 px-1 py-px text-[7.5px] font-bold uppercase tracking-[0.1em] text-emerald-300">
                 NTES
               </span>
-            )}
+            ) : null}
           </div>
         </div>
       )}

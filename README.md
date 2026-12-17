@@ -15,7 +15,7 @@
   <img alt="Vite 8" src="https://img.shields.io/badge/Vite-8-646cff?style=for-the-badge&logo=vite&logoColor=white" />
   <img alt="TypeScript 7" src="https://img.shields.io/badge/TypeScript-7-3178c6?style=for-the-badge&logo=typescript&logoColor=white" />
   <img alt="MapLibre GL JS 6" src="https://img.shields.io/badge/MapLibre-GL%20JS%206-38bdf8?style=for-the-badge" />
-  <img alt="48 tests passing" src="https://img.shields.io/badge/tests-48%20passing-22c55e?style=for-the-badge&logo=vitest&logoColor=white" />
+  <img alt="51 tests passing" src="https://img.shields.io/badge/tests-51%20passing-22c55e?style=for-the-badge&logo=vitest&logoColor=white" />
 </p>
 
 > [!WARNING]
@@ -40,6 +40,7 @@ Most train sites show a text status or a stale timetable. TrainRadar puts **ever
 - 📋 **Rich train detail** — NTES delay, last reported station & age, expected next stop, journey progress, next platform, full coach order, NTES update notes, and a stop timeline with NTES actual/expected times and delay badges.
 - 🏙️ **Live NTES station boards** — next 4 hours of arrivals & departures with expected times, platforms, delays, cancellations, diverted flags, at-platform state, and “NTES only” local trains/specials not in the timetable dataset.
 - 🔍 **Search that finds live trains** — by number, name (including official NTES live names), station or code; running trains and live matches rank first.
+- 📍 **My location & onboard GPS (opt-in)** — see your blue dot with accuracy circle, nearest running trains & stations, and use your device’s GPS as the actual live position of the train you are travelling on. Local-only; nothing is uploaded.
 - ⏳ **Time travel (`SIM`)** — jump to any IST date & time or nudge ±1h / ±6h to replay the published open timetable, clearly labelled as simulation.
 - 🎥 **Follow mode, fleet layers, deep links, dark/light basemaps, responsive mobile sheet** — `?train=12951` and `?station=NDLS` links are shareable.
 
@@ -83,6 +84,17 @@ npm run build && npm start   # → http://127.0.0.1:4173
 | `npm run data` | Rebuild `public/data/radar.json` from the open timetable dataset (needs network) |
 
 > **First run:** the live service starts with a full NTES fleet sweep (~40 s) and prefetches current schedules for active trains. Until that finishes the UI shows a clearly labelled timetable estimate. Subsequent runs load `.cache/` instantly.
+
+## 📍 Device location & onboard GPS (opt-in)
+
+<p align="center">
+  <img src="assets/screenshots/nearby-gps.png" alt="TrainRadar with device location active: blue dot near New Delhi, Nearby panel with nearest trains and stations, and onboard GPS active for Kerala SF Express" width="100%" />
+</p>
+
+- **My location & nearby** — click the crosshair in the map controls. Your browser asks for location permission; once allowed, a blue dot with an accuracy circle appears on the map and a **Near you** panel lists the nearest running trains and stations with straight-line distances. Click any train or station to open it.
+- **Onboard GPS** — in any live train’s panel, click **Use GPS**. When you are actually travelling on that train, the marker moves to your device’s real coordinates (shown as `GPS · your device`), speed uses device GPS when available, and covered distance / progress / next stop are snapped to the nearest point on the train’s NTES route. The panel shows fix accuracy and distance from the route; click **Stop** to return to the NTES-interpolated estimate.
+- **Private by design** — geolocation is read directly in your browser, kept in memory for the session only, and never sent to the backend or shared with other users. Stopping location sharing clears it from the app.
+- **Requirements & limits** — browser geolocation requires HTTPS (or `localhost`). GPS accuracy varies (especially indoors or on moving trains), and browser/device location can be unavailable or denied. Only enable onboard GPS while you are genuinely on that train.
 
 ## 🧠 How it works
 
@@ -132,6 +144,7 @@ flowchart LR
 > **Live ≠ GPS.** Indian Railways does not publish live GPS positions. TrainRadar only plots trains NTES confirms are running, but between NTES station reports the marker is interpolated along the timetable leg. The UI always shows the NTES last report, its age and the data source (`LIVE · NTES`, `SYNCING NTES`, `ESTIMATE`, `SIM · TIMETABLE`).
 
 - **Running set & routes:** official NTES (`GetTrainInstance` + current `ShowFullRunJson` schedules) — live mode shows `LIVE · NTES`.
+- **Device GPS:** opt-in positions come from your own browser/device and are clearly marked `GPS · your device`; they override only that train’s marker/progress and are never uploaded.
 - **Delays:** NTES-reported delay; when the fleet position text omits a delay suffix it is treated as unknown rather than “on time”, and the selected-train panel fills in the official NTES `LDEL` delay.
 - **Stop timelines:** NTES actual/expected times and delay badges on NTES halts; minor WTT points show the current NTES schedule shifted by the interpolated delay.
 - **Station boards:** NTES expected times (schedule + NTES delay), platforms, coach order, cancellation/divert flags; falls back to a labelled timetable estimate if NTES has no board for a code.
@@ -171,7 +184,7 @@ The frontend is a static SPA and can be hosted on GitHub Pages / Cloudflare Page
 
 TrainRadar is an independent, unofficial project. It is **not affiliated with, endorsed by, or connected to Indian Railways, IRCTC, CRIS, NTES or any government body**.
 
-The app aggregates data from third-party and official public sources and estimates positions between station reports. Data can be incomplete, delayed, outdated, misclassified, unavailable, or contain errors or inconsistencies (including train identities, routes, timings, delays, platforms, coach positions and station boards).
+The app aggregates data from third-party and official public sources and estimates positions between station reports. Device-based location and onboard GPS are supplied by your own browser/device and may also be inaccurate. Data can be incomplete, delayed, outdated, misclassified, unavailable, or contain errors or inconsistencies (including train identities, routes, timings, delays, platforms, coach positions and station boards).
 
 **This software and all data are provided “as is”, without warranty of any kind. You use TrainRadar entirely at your own risk. We are not responsible or liable for any inconsistencies, data issues, inaccuracies, service interruptions, losses or damages arising from the use of, or reliance on, this app or its data.** Do not rely on TrainRadar as your sole source for travel decisions — always confirm with official Indian Railways sources.
 

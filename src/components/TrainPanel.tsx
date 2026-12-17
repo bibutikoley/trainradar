@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, type RefObject } from 'react';
-import { ArrowRight, Compass, Info, Moon, Radio, TrainFront, X } from 'lucide-react';
+import { ArrowRight, Compass, Crosshair, Info, Moon, Radio, TrainFront, X } from 'lucide-react';
 import { CATEGORIES } from '../lib/categories';
 import type { LiveRoute, LiveTrain, RadarEngine, Snapshot, TrainRuntime } from '../lib/engine';
 import {
@@ -14,7 +14,7 @@ import {
 } from '../lib/format';
 import { useTrainRun } from '../lib/hooks';
 import { NTES_TO_RADAR_STATION } from '../lib/live';
-import type { NtesRunStop } from '../lib/types';
+import type { DeviceLocationFix, DeviceLocationStatus, NtesRunStop } from '../lib/types';
 
 interface TrainPanelProps {
   engine: RadarEngine;
@@ -22,6 +22,9 @@ interface TrainPanelProps {
   snapshot: Snapshot;
   simulated: boolean;
   follow: boolean;
+  deviceLocation: { status: DeviceLocationStatus; fix: DeviceLocationFix | null; error: string | null };
+  gpsActive: boolean;
+  onToggleGps: () => void;
   onToggleFollow: () => void;
   onClose: () => void;
   onSelectStation: (stationIdx: number) => void;
@@ -52,11 +55,16 @@ export function TrainPanel({
   snapshot,
   simulated,
   follow,
+  deviceLocation,
+  gpsActive,
+  onToggleGps,
   onToggleFollow,
   onClose,
   onSelectStation,
 }: TrainPanelProps) {
   const live: LiveTrain | null = snapshot.byId.get(train.id) ?? null;
+  const isGps = Boolean(live?.live?.gps);
+  const gpsInfo = live?.live?.gps;
   const isLiveSnapshot = snapshot.mode === 'live';
   const isNtesLive = Boolean(live?.live);
   const route: LiveRoute | null = live?.route ?? null;
@@ -330,6 +338,12 @@ export function TrainPanel({
                   NTES live
                 </span>
               )}
+              {isGps && (
+                <span className="inline-flex items-center gap-1 rounded border border-sky-400/30 bg-sky-400/10 px-1 py-px text-[8px] font-bold uppercase tracking-[0.1em] text-sky-200">
+                  <Crosshair className="h-2.5 w-2.5" />
+                  GPS · your device
+                </span>
+              )}
               {isNtesLive && delayMin != null && (
                 <span
                   className={`rounded border px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-[0.08em] ${
@@ -421,6 +435,62 @@ export function TrainPanel({
           </div>
         ) : null}
 
+        {live && (
+          <div
+            className={`flex items-center gap-2 rounded-xl border px-3 py-2 ${
+              isGps ? 'border-sky-400/25 bg-sky-400/[0.06]' : 'border-white/[0.07] bg-white/[0.025]'
+            }`}
+          >
+            <Crosshair className={`h-4 w-4 shrink-0 ${isGps ? 'text-sky-300' : 'text-white/40'}`} />
+            <div className="min-w-0 flex-1 text-[10px] leading-snug">
+              <div
+                className={`text-[9.5px] font-bold uppercase tracking-[0.12em] ${
+                  isGps ? 'text-sky-200' : 'text-white/60'
+                }`}
+              >
+                {isGps
+                  ? 'Device GPS active'
+                  : gpsActive && deviceLocation.status === 'requesting'
+                    ? 'Waiting for device GPS…'
+                    : 'Use device GPS for this train'}
+              </div>
+              <div
+                className={`mt-0.5 ${
+                  gpsActive && deviceLocation.error && !isGps ? 'text-amber-200/70' : 'text-white/45'
+                }`}
+              >
+                {isGps && gpsInfo
+                  ? `±${Math.round(gpsInfo.accuracyM)} m · ${
+                      gpsInfo.offRouteKm < 1
+                        ? `${Math.round(gpsInfo.offRouteKm * 1000)} m`
+                        : `${gpsInfo.offRouteKm.toFixed(1)} km`
+                    } from route · only visible on this device`
+                  : gpsActive && deviceLocation.status === 'requesting'
+                    ? 'Allow location access in your browser to use this device as the train’s live position.'
+                    : gpsActive && deviceLocation.error
+                      ? deviceLocation.error
+                      : 'Only while travelling on this train. Your location never leaves this browser.'}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onToggleGps}
+              title={
+                gpsActive
+                  ? 'Stop using this device’s GPS for this train'
+                  : 'Use this device’s GPS as the actual location of this train'
+              }
+              className={`h-7 shrink-0 rounded-lg border px-2.5 text-[10px] font-semibold transition ${
+                gpsActive
+                  ? 'border-sky-400/35 bg-sky-400/15 text-sky-100 hover:bg-sky-400/25'
+                  : 'border-white/10 bg-white/[0.04] text-white/65 hover:bg-white/[0.08] hover:text-white'
+              }`}
+            >
+              {gpsActive ? 'Stop' : 'Use GPS'}
+            </button>
+          </div>
+        )}
+
         {live ? (
           <>
             <div className="grid grid-cols-3 divide-x divide-white/[0.07] rounded-xl border border-white/[0.07] bg-white/[0.025] py-2.5">
@@ -428,7 +498,15 @@ export function TrainPanel({
                 label="Speed"
                 value={Math.round(live.speedKmh).toString()}
                 unit="km/h"
-                sub={live.phase === 'halted' ? 'at platform' : isNtesLive ? 'avg leg speed' : 'sched. avg'}
+                sub={
+                  live.phase === 'halted'
+                    ? 'at platform'
+                    : isGps
+                      ? 'device GPS'
+                      : isNtesLive
+                        ? 'avg leg speed'
+                        : 'sched. avg'
+                }
               />
               <Stat
                 label="Next stop in"
@@ -597,7 +675,7 @@ export function TrainPanel({
           />
           <span>
             {isLiveSnapshot
-              ? `Verified live status from Indian Railways NTES (CRIS). Positions & speeds are interpolated from the last reported NTES station event along the train's current NTES timetable leg — NTES does not publish GPS. ${
+              ? `${isGps && gpsInfo ? `Marker position is using this device's GPS fix (±${Math.round(gpsInfo.accuracyM)} m, visible only to you). ` : ''}Verified live status from Indian Railways NTES (CRIS). Positions & speeds are interpolated from the last reported NTES station event along the train's current NTES timetable leg — NTES does not publish GPS. ${
                   run
                     ? 'NTES halts show NTES actuals/estimates; other route points show the NTES schedule shifted by the current delay.'
                     : runLoading

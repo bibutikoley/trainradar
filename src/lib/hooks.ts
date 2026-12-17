@@ -1,6 +1,13 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchLiveFeed, fetchSchedules, fetchStationBoard, fetchTrainRun } from './api';
-import type { LiveFeed, LiveSchedulesResponse, StationBoardResponse, TrainRunResponse } from './types';
+import type {
+  DeviceLocationFix,
+  DeviceLocationStatus,
+  LiveFeed,
+  LiveSchedulesResponse,
+  StationBoardResponse,
+  TrainRunResponse,
+} from './types';
 
 /** Polls /api/live. Keeps the last good feed on transient errors and marks it stale. */
 export function useLiveFeed(intervalMs = 10_000) {
@@ -212,4 +219,94 @@ export function useStationBoard(
   }, [code, name, hours, enabled, intervalMs]);
 
   return { data, loading, error };
+}
+
+function geoErrorMessage(err: GeolocationPositionError): { status: DeviceLocationStatus; message: string } {
+  if (err.code === 1) {
+    return {
+      status: 'denied',
+      message: 'Location permission was denied. Allow location access in your browser settings to share device GPS.',
+    };
+  }
+  if (err.code === 2) {
+    return { status: 'error', message: 'Device location is unavailable right now.' };
+  }
+  if (err.code === 3) {
+    return { status: 'error', message: 'Timed out while waiting for a device location fix.' };
+  }
+  return { status: 'error', message: err.message || 'Could not read device location.' };
+}
+
+/**
+ * Opt-in browser geolocation (user's own device). Nothing is uploaded to any server;
+ * fix updates stay in React state for this session only.
+ */
+export function useDeviceLocation() {
+  const [status, setStatus] = useState<DeviceLocationStatus>('idle');
+  const [fix, setFix] = useState<DeviceLocationFix | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const watchId = useRef<number | null>(null);
+  const statusRef = useRef<DeviceLocationStatus>('idle');
+  statusRef.current = status;
+  const supported = typeof navigator !== 'undefined' && 'geolocation' in navigator;
+
+  const stop = useCallback(() => {
+    if (watchId.current != null && supported) navigator.geolocation.clearWatch(watchId.current);
+    watchId.current = null;
+    setStatus('idle');
+    setFix(null);
+    setError(null);
+  }, [supported]);
+
+  const start = useCallback(() => {
+    if (!supported) {
+      setStatus('error');
+      setError('Geolocation is not supported by this browser. Device location requires HTTPS or localhost.');
+      return;
+    }
+    if (watchId.current != null) {
+      if (statusRef.current !== 'error') return;
+      navigator.geolocation.clearWatch(watchId.current);
+      watchId.current = null;
+    }
+    setStatus('requesting');
+    setError(null);
+    watchId.current = navigator.geolocation.watchPosition(
+      (pos) => {
+        const c = pos.coords;
+        const heading = typeof c.heading === 'number' && Number.isFinite(c.heading) ? c.heading : null;
+        const speed = typeof c.speed === 'number' && Number.isFinite(c.speed) ? c.speed : null;
+        setFix({
+          lat: c.latitude,
+          lon: c.longitude,
+          accuracyM: Number.isFinite(c.accuracy) ? Math.max(0, c.accuracy) : 0,
+          heading,
+          speedMps: speed,
+          timestamp: pos.timestamp || Date.now(),
+        });
+        setStatus('active');
+        setError(null);
+      },
+      (err) => {
+        const info = geoErrorMessage(err);
+        setError(info.message);
+        setStatus(info.status);
+        if (info.status === 'denied' && watchId.current != null) {
+          navigator.geolocation.clearWatch(watchId.current);
+          watchId.current = null;
+        }
+      },
+      { enableHighAccuracy: true, maximumAge: 3000, timeout: 20000 },
+    );
+  }, [supported]);
+
+  useEffect(
+    () => () => {
+      if (watchId.current != null && supported) navigator.geolocation.clearWatch(watchId.current);
+      watchId.current = null;
+    },
+    [supported],
+  );
+
+  return { status, fix, error, supported, start, stop };
 }

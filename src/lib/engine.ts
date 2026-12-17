@@ -4,6 +4,7 @@ import { bearingDeg, clamp, haversineKm, lerp, round } from './geo';
 import { NTES_TO_RADAR_STATION } from './live';
 import type {
   CategoryKey,
+  DeviceLocationFix,
   LiveEventType,
   LiveFeed,
   LiveFeedTrain,
@@ -106,6 +107,14 @@ export interface LiveTrainSource {
   excp: string;
   /** "DD-Mon-YYYY" start date of this run as reported by NTES */
   startDate: string;
+  /** Set when this position was overridden by the user's opt-in device GPS (never shared) */
+  gps?: {
+    accuracyM: number;
+    timestamp: number;
+    /** how far the device fix is from the train's scheduled route polyline */
+    offRouteKm: number;
+    snapped: boolean;
+  };
 }
 
 /**
@@ -808,6 +817,141 @@ export class RadarEngine {
       byId,
       counts,
       total: live.length,
+      movingCount,
+      haltedCount,
+      avgSpeedKmh: movingCount > 0 ? speedSum / movingCount : 0,
+    };
+  }
+
+  /**
+   * Override a live train's interpolated position with the user's own device GPS fix
+   * (opt-in "I'm on this train" mode). The marker sits at the actual device coordinates
+   * while progress, covered distance and the next stop are snapped to the nearest point
+   * on the train's live NTES route. Local-only: nothing is uploaded or shared.
+   */
+  withDeviceGps(snapshot: Snapshot, trainId: string, fix: DeviceLocationFix, nowMs = snapshot.nowMs): Snapshot {
+    if (snapshot.mode !== 'live') return snapshot;
+    const live = snapshot.byId.get(trainId);
+    if (!live || !live.route || !live.live) return snapshot;
+    const route = live.route;
+    const stations = this.stations;
+    const mapped = route.mapped;
+    const mappedKm = route.mappedKm;
+    if (mapped.length < 2) return snapshot;
+
+    // Project the device coordinates onto the route polyline in a local equirectangular plane.
+    const kx = 111.32 * Math.cos((fix.lat * Math.PI) / 180);
+    const ky = 110.574;
+    let bestDist = Infinity;
+    let bestT = 0;
+    let bestSeg = 0;
+    for (let k = 0; k < mapped.length - 1; k++) {
+      const a = stations[route.stops[mapped[k]].stationIdx];
+      const b = stations[route.stops[mapped[k + 1]].stationIdx];
+      if (!a || !b) continue;
+      const ax = (a[3] - fix.lon) * kx;
+      const ay = (a[2] - fix.lat) * ky;
+      const bx = (b[3] - fix.lon) * kx;
+      const by = (b[2] - fix.lat) * ky;
+      const dx = bx - ax;
+      const dy = by - ay;
+      const len2 = dx * dx + dy * dy;
+      const t = len2 > 0 ? clamp(-(ax * dx + ay * dy) / len2, 0, 1) : 0;
+      const dist = Math.hypot(ax + t * dx, ay + t * dy);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestT = t;
+        bestSeg = k;
+      }
+    }
+    const offRouteKm = bestDist;
+    const coveredKm = clamp(lerp(mappedKm[bestSeg], mappedKm[bestSeg + 1], bestT), 0, route.totalKm);
+    const segA = stations[route.stops[mapped[bestSeg]].stationIdx];
+    const segB = stations[route.stops[mapped[bestSeg + 1]].stationIdx];
+    const segBearing = bearingDeg(segA[2], segA[3], segB[2], segB[3]);
+
+    const stops = route.stops;
+    const last = stops.length - 1;
+    // Largest stop index whose scheduled route distance has been reached.
+    let k = 0;
+    let lo = 0;
+    let hi = last;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (stops[mid].distKm <= coveredKm + 0.02) {
+        k = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    let h = route.nextHaltAfter[Math.min(k, last - 1)];
+    if (!(h > k)) h = last;
+    const passedIdx = Math.min(k, Math.max(0, h - 1));
+    const stopP = stops[passedIdx];
+    const stopH = stops[h];
+    const spanKm = Math.max(0.1, stopH.distKm - stopP.distKm);
+    const spanMin = Math.max(1, stopH.arrOff - stopP.depOff);
+    const remainingKm = Math.max(0, stopH.distKm - coveredKm);
+    const remainingMin = spanKm > 0 ? spanMin * clamp(remainingKm / spanKm, 0, 1) : 0;
+
+    const { nowMin } = this.istNow(nowMs);
+    const nextArrAbsMin = nowMin + remainingMin;
+    const gpsSpeedKmh =
+      fix.speedMps != null && Number.isFinite(fix.speedMps) ? Math.max(0, fix.speedMps * 3.6) : null;
+    const speedKmh = gpsSpeedKmh ?? live.speedKmh;
+    const heading =
+      fix.heading != null && Number.isFinite(fix.heading) && (gpsSpeedKmh == null || gpsSpeedKmh > 2)
+        ? fix.heading
+        : segBearing;
+
+    const updated: LiveTrain = {
+      ...live,
+      lat: fix.lat,
+      lon: fix.lon,
+      bearing: heading,
+      speedKmh,
+      phase: 'moving',
+      segIndex: passedIdx,
+      coveredKm,
+      progress: route.totalKm > 0 ? clamp(coveredKm / route.totalKm, 0, 1) : 0,
+      nextIdx: h,
+      etaMin: Math.max(0, nextArrAbsMin - nowMin),
+      nextArrAbsMin,
+      haltDepAbsMin: null,
+      live: {
+        ...live.live,
+        gps: {
+          accuracyM: fix.accuracyM,
+          timestamp: fix.timestamp,
+          offRouteKm,
+          snapped: true,
+        },
+      },
+    };
+
+    const liveArr = snapshot.live.map((l) => (l.train.id === trainId ? updated : l));
+    const byId = new Map(snapshot.byId);
+    byId.set(trainId, updated);
+    const counts = EMPTY_SNAPSHOT_COUNTS();
+    let movingCount = 0;
+    let haltedCount = 0;
+    let speedSum = 0;
+    for (const l of liveArr) {
+      counts[l.train.cat] = (counts[l.train.cat] ?? 0) + 1;
+      if (l.phase === 'moving') {
+        movingCount++;
+        speedSum += l.speedKmh;
+      } else {
+        haltedCount++;
+      }
+    }
+    return {
+      ...snapshot,
+      nowMs,
+      live: liveArr,
+      byId,
+      counts,
       movingCount,
       haltedCount,
       avgSpeedKmh: movingCount > 0 ? speedSum / movingCount : 0,

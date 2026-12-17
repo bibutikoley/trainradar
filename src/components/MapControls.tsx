@@ -1,8 +1,11 @@
-import { LocateFixed, Minus, Moon, Plus, Sun } from 'lucide-react';
-import type { BasemapKey } from '../lib/types';
+import { Crosshair, LocateFixed, Minus, Moon, Plus, Sun } from 'lucide-react';
+import type { BasemapKey, DeviceLocationStatus } from '../lib/types';
 
 interface MapControlsProps {
   basemap: BasemapKey;
+  locationStatus: DeviceLocationStatus;
+  locationActive: boolean;
+  onLocate: () => void;
   onToggleBasemap: () => void;
   onZoomIn: () => void;
   onZoomOut: () => void;
@@ -12,10 +15,12 @@ interface MapControlsProps {
 function CtrlButton({
   label,
   onClick,
+  active = false,
   children,
 }: {
   label: string;
   onClick: () => void;
+  active?: boolean;
   children: React.ReactNode;
 }) {
   return (
@@ -24,14 +29,27 @@ function CtrlButton({
       onClick={onClick}
       title={label}
       aria-label={label}
-      className="grid h-8 w-8 place-items-center rounded-lg text-white/65 transition hover:bg-white/10 hover:text-white active:scale-95"
+      className={`grid h-8 w-8 place-items-center rounded-lg transition active:scale-95 ${
+        active
+          ? 'bg-sky-400/20 text-sky-200 shadow-[0_0_14px_-4px_rgba(56,189,248,0.8)]'
+          : 'text-white/65 hover:bg-white/10 hover:text-white'
+      }`}
     >
       {children}
     </button>
   );
 }
 
-export function MapControls({ basemap, onToggleBasemap, onZoomIn, onZoomOut, onReset }: MapControlsProps) {
+export function MapControls({
+  basemap,
+  locationStatus,
+  locationActive,
+  onLocate,
+  onToggleBasemap,
+  onZoomIn,
+  onZoomOut,
+  onReset,
+}: MapControlsProps) {
   const day = basemap === 'light';
   return (
     <>
@@ -45,6 +63,14 @@ export function MapControls({ basemap, onToggleBasemap, onZoomIn, onZoomOut, onR
         <div className="mx-0.5 h-5 w-px bg-white/10" />
         <CtrlButton label="Reset to India view" onClick={onReset}>
           <LocateFixed className="h-4 w-4" />
+        </CtrlButton>
+        <div className="mx-0.5 h-5 w-px bg-white/10" />
+        <CtrlButton
+          label={locationActive ? 'My location & nearby trains' : 'Show my location & nearby trains'}
+          onClick={onLocate}
+          active={locationActive || locationStatus === 'requesting'}
+        >
+          <Crosshair className={`h-4 w-4 ${locationStatus === 'requesting' ? 'animate-pulse' : ''}`} />
         </CtrlButton>
         <div className="mx-0.5 h-5 w-px bg-white/10" />
         <button

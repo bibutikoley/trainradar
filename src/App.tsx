@@ -3,11 +3,12 @@ import { CategoryStrip, FiltersPanel } from './components/FiltersPanel';
 import { LoadingScreen } from './components/LoadingScreen';
 import { MapControls } from './components/MapControls';
 import { MapView, type MapApi } from './components/MapView';
+import { NearbyPanel } from './components/NearbyPanel';
 import { StationPanel } from './components/StationPanel';
 import { TopBar } from './components/TopBar';
 import { TrainPanel } from './components/TrainPanel';
 import { RadarEngine } from './lib/engine';
-import { useLiveFeed, useLiveSchedules } from './lib/hooks';
+import { useDeviceLocation, useLiveFeed, useLiveSchedules } from './lib/hooks';
 import { deriveTracker, feedIsReady } from './lib/live';
 import type { BasemapKey, RadarData } from './lib/types';
 
@@ -50,6 +51,20 @@ export default function App() {
   const nowMsRef = useRef(nowMs);
   nowMsRef.current = nowMs;
   const snapshotRef = useRef<ReturnType<RadarEngine['snapshot']> | null>(null);
+
+  // ---------- opt-in device location (user's own device; local only) ----------
+  const deviceLocation = useDeviceLocation();
+  const {
+    status: locStatus,
+    fix: userFix,
+    error: locError,
+    supported: locSupported,
+    start: startLocation,
+    stop: stopLocation,
+  } = deviceLocation;
+  const [nearbyOpen, setNearbyOpen] = useState(false);
+  const [gpsTrainId, setGpsTrainId] = useState<string | null>(null);
+  const [centerUserNonce, setCenterUserNonce] = useState(0);
 
   // ---------- live NTES feed (polled independently of the map clock) ----------
   const { feed: liveFeed, receivedAt: liveReceivedAt, error: liveError } = useLiveFeed(10_000);
@@ -132,7 +147,24 @@ export default function App() {
     }
     return engine.snapshot(nowMs);
   }, [engine, nowMs, simTime, liveFeed, schedulesReady, scheduleMap, scheduleCount]);
-  snapshotRef.current = snapshot;
+
+  // Optional onboard GPS override: when the user opts in for a live train, use their
+  // device's actual coordinates for that train's marker (snapped progress along its route).
+  const viewSnapshot = useMemo(() => {
+    if (
+      !engine ||
+      !snapshot ||
+      simTime !== null ||
+      !gpsTrainId ||
+      !userFix ||
+      snapshot.mode !== 'live' ||
+      !snapshot.byId.has(gpsTrainId)
+    ) {
+      return snapshot;
+    }
+    return engine.withDeviceGps(snapshot, gpsTrainId, userFix);
+  }, [engine, snapshot, simTime, gpsTrainId, userFix]);
+  snapshotRef.current = viewSnapshot;
   const selectedTrain = useMemo(
     () => (engine && selectedTrainId ? (engine.byId.get(selectedTrainId) ?? null) : null),
     [engine, selectedTrainId],
@@ -227,6 +259,34 @@ export default function App() {
   const handleZoomOut = useCallback(() => mapApiRef.current?.zoomOut(), []);
   const handleResetView = useCallback(() => mapApiRef.current?.resetView(), []);
 
+  const handleLocate = useCallback(() => {
+    setNearbyOpen(true);
+    setCenterUserNonce((n) => n + 1);
+    if (locStatus !== 'active' && locStatus !== 'requesting') startLocation();
+  }, [locStatus, startLocation]);
+
+  const handleStopLocation = useCallback(() => {
+    stopLocation();
+    setGpsTrainId(null);
+    setNearbyOpen(false);
+  }, [stopLocation]);
+
+  const handleToggleGps = useCallback(
+    (trainId: string) => {
+      if (gpsTrainId === trainId) {
+        setGpsTrainId(null);
+        return;
+      }
+      setGpsTrainId(trainId);
+      if (locStatus !== 'active' && locStatus !== 'requesting') startLocation();
+    },
+    [gpsTrainId, locStatus, startLocation],
+  );
+
+  const handleStopGps = useCallback(() => setGpsTrainId(null), []);
+  const handleCenterUser = useCallback(() => setCenterUserNonce((n) => n + 1), []);
+  const handleCloseNearby = useCallback(() => setNearbyOpen(false), []);
+
   const handleRetry = useCallback(() => {
     setEngine(null);
     setError(null);
@@ -236,9 +296,15 @@ export default function App() {
 
   // Stop following if time-travel makes the selected train inactive.
   useEffect(() => {
-    if (!snapshot || !selectedTrainId) return;
-    if (follow && !snapshot.byId.has(selectedTrainId)) setFollow(false);
-  }, [snapshot, selectedTrainId, follow]);
+    if (!viewSnapshot || !selectedTrainId) return;
+    if (follow && !viewSnapshot.byId.has(selectedTrainId)) setFollow(false);
+  }, [viewSnapshot, selectedTrainId, follow]);
+
+  // Clear onboard GPS tracking when that train stops being live (or in SIM mode).
+  useEffect(() => {
+    if (!gpsTrainId || !viewSnapshot) return;
+    if (viewSnapshot.mode !== 'live' || !viewSnapshot.byId.has(gpsTrainId)) setGpsTrainId(null);
+  }, [gpsTrainId, viewSnapshot]);
 
   // Esc closes the overlay panels.
   useEffect(() => {
@@ -249,23 +315,26 @@ export default function App() {
         return;
       }
       if (selectedTrainId || selectedStationIdx !== null) handleClosePanels();
+      else if (nearbyOpen) setNearbyOpen(false);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [selectedTrainId, selectedStationIdx, handleClosePanels]);
+  }, [selectedTrainId, selectedStationIdx, nearbyOpen, handleClosePanels]);
 
   return (
     <div className="relative h-full w-full overflow-hidden bg-[#05070d] text-slate-100">
-      {engine && snapshot ? (
+      {engine && viewSnapshot ? (
         <>
           <MapView
             engine={engine}
-            snapshot={snapshot}
+            snapshot={viewSnapshot}
             selectedTrain={selectedTrain}
             selectedStationIdx={selectedStationIdx}
             visibleCats={visibleCats}
             basemap={basemap}
             follow={follow}
+            userFix={userFix}
+            centerUserNonce={centerUserNonce}
             apiRef={mapApiRef}
             onSelectTrain={handleSelectTrain}
             onMapDrag={handleMapDrag}
@@ -273,7 +342,7 @@ export default function App() {
 
           <TopBar
             engine={engine}
-            snapshot={snapshot}
+            snapshot={viewSnapshot}
             clockMs={clockMs}
             simTime={simTime}
             tracker={tracker}
@@ -284,33 +353,58 @@ export default function App() {
 
           <FiltersPanel
             visible={visibleCats}
-            counts={snapshot.counts}
-            total={snapshot.total}
-            movingCount={snapshot.movingCount}
-            haltedCount={snapshot.haltedCount}
+            counts={viewSnapshot.counts}
+            total={viewSnapshot.total}
+            movingCount={viewSnapshot.movingCount}
+            haltedCount={viewSnapshot.haltedCount}
             tracker={tracker}
             clockMs={clockMs}
             onToggle={handleToggleCat}
             onShowAll={handleShowAllCats}
           />
-          <CategoryStrip visible={visibleCats} counts={snapshot.counts} onToggle={handleToggleCat} />
+          <CategoryStrip visible={visibleCats} counts={viewSnapshot.counts} onToggle={handleToggleCat} />
 
           <MapControls
             basemap={basemap}
+            locationStatus={locStatus}
+            locationActive={Boolean(userFix)}
+            onLocate={handleLocate}
             onToggleBasemap={handleToggleBasemap}
             onZoomIn={handleZoomIn}
             onZoomOut={handleZoomOut}
             onReset={handleResetView}
           />
 
+          {nearbyOpen && (
+            <NearbyPanel
+              engine={engine}
+              snapshot={viewSnapshot}
+              status={locStatus}
+              fix={userFix}
+              error={locError}
+              supported={locSupported}
+              gpsTrainId={gpsTrainId}
+              onRetry={startLocation}
+              onStop={handleStopLocation}
+              onCenter={handleCenterUser}
+              onClose={handleCloseNearby}
+              onSelectTrain={handleSelectTrain}
+              onSelectStation={handleSelectStation}
+              onStopGps={handleStopGps}
+            />
+          )}
+
           {selectedTrain && (
             <TrainPanel
               key={selectedTrain.id}
               engine={engine}
               train={selectedTrain}
-              snapshot={snapshot}
+              snapshot={viewSnapshot}
               simulated={simTime !== null}
               follow={follow}
+              deviceLocation={{ status: locStatus, fix: userFix, error: locError }}
+              gpsActive={gpsTrainId === selectedTrain.id}
+              onToggleGps={() => handleToggleGps(selectedTrain.id)}
               onToggleFollow={handleToggleFollow}
               onClose={handleClosePanels}
               onSelectStation={handleSelectStation}
@@ -322,7 +416,7 @@ export default function App() {
               key={selectedStationIdx}
               engine={engine}
               stationIdx={selectedStationIdx}
-              snapshot={snapshot}
+              snapshot={viewSnapshot}
               simulated={simTime !== null}
               onClose={handleClosePanels}
               onSelectTrain={handleSelectTrain}

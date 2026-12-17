@@ -230,3 +230,20 @@ export interface StationBoardResponse {
   entries?: StationBoardLiveEntry[];
   error?: string;
 }
+
+// ---------- Device geolocation (user's own device; never leaves the browser) ----------
+
+export interface DeviceLocationFix {
+  lat: number;
+  lon: number;
+  /** horizontal accuracy radius in metres */
+  accuracyM: number;
+  /** degrees clockwise from north, when the device reports it */
+  heading: number | null;
+  /** metres per second, when the device reports it */
+  speedMps: number | null;
+  /** epoch ms of the fix */
+  timestamp: number;
+}
+
+export type DeviceLocationStatus = 'idle' | 'requesting' | 'active' | 'denied' | 'error';

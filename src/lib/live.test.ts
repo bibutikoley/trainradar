@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { RadarEngine } from './engine';
 import { IST_OFFSET_MS } from './format';
 import { haversineKm } from './geo';
+import type { DeviceLocationFix } from './types';
 import { deriveTracker, feedIsReady } from './live';
 import type { LiveFeed, LiveFeedTrain, RadarData, RawTrain, StationTuple } from './types';
 
@@ -296,5 +297,82 @@ describe('deriveTracker', () => {
 
     const sim = deriveTracker({ simTime: 456, feed: liveFeed, receivedAt: 123, error: null });
     expect(sim).toMatchObject({ mode: 'sim', live: false, sim: true });
+  });
+});
+
+describe('RadarEngine.withDeviceGps', () => {
+  const schedules = {
+    '90002': {
+      n: 'RENAMED CODE EXPRESS (NTES)',
+      s: 'CSMT',
+      sn: 'C SHIVAJI MAH T',
+      d: 'DDD',
+      dn: 'DELTA TERMINUS',
+      o: 10 * 60,
+      t: 400,
+      f: at(0, 10, 0),
+      st: [
+        ['CSMT', 'C SHIVAJI MAH T', 0, 0, 0, 1],
+        ['MID', 'MID POINT', 30, 30, 100, 0],
+        ['DDD', 'DELTA TERMINUS', 120, 120, 400, 1],
+      ] as [string, string, number, number, number | null, number][],
+    },
+  };
+
+  function liveSnapshotWithSchedule() {
+    const record = rec({
+      trainNo: '90002',
+      startDate: '17-Dec-2026',
+      event: 'DR',
+      code: 'MID',
+      stationName: 'MID POINT',
+      eventAbsMin: DAY0 * 1440 + 10 * 60 + 30,
+      delayMin: 0,
+    });
+    return engine.liveSnapshot(feed([record]), at(0, 11, 15), schedules);
+  }
+
+  function fixAt(lat: number, lon: number, extra: Partial<DeviceLocationFix> = {}): DeviceLocationFix {
+    return { lat, lon, accuracyM: 12, heading: null, speedMps: null, timestamp: at(0, 11, 15), ...extra };
+  }
+
+  it('places the train at the device fix and snaps progress to the route', () => {
+    const snap = liveSnapshotWithSchedule();
+    const before = snap.byId.get('90002')!;
+    expect(before.live?.gps).toBeUndefined();
+    // Device is at the midpoint of the CSTM→DDD straight line (~50% covered).
+    const midLat = (stations[4][2] + stations[3][2]) / 2;
+    const midLon = (stations[4][3] + stations[3][3]) / 2;
+    const out = engine.withDeviceGps(snap, '90002', fixAt(midLat, midLon, { accuracyM: 18, speedMps: 20, heading: 45 }), at(0, 11, 15));
+    const live = out.byId.get('90002')!;
+    expect(live.lat).toBe(midLat);
+    expect(live.lon).toBe(midLon);
+    expect(live.bearing).toBe(45);
+    expect(live.speedKmh).toBeCloseTo(72, 5);
+    expect(live.live?.gps).toMatchObject({ accuracyM: 18, snapped: true });
+    expect(live.live?.gps?.offRouteKm).toBeLessThan(0.1);
+    expect(live.progress).toBeCloseTo(0.5, 2);
+    expect(live.segIndex).toBe(1); // MID passed
+    expect(live.nextIdx).toBe(2); // DDD next halt
+    expect(live.coveredKm).toBeCloseTo(live.totalKm * 0.5, 0);
+    // Original snapshot is untouched.
+    expect(snap.byId.get('90002')!.live?.gps).toBeUndefined();
+    expect(out.byId).not.toBe(snap.byId);
+  });
+
+  it('records distance from the route when the fix is off-route', () => {
+    const snap = liveSnapshotWithSchedule();
+    const off = engine.withDeviceGps(snap, '90002', fixAt(stations[4][2], stations[4][3] + 1), at(0, 11, 15));
+    const gps = off.byId.get('90002')!.live?.gps;
+    expect(gps).toBeDefined();
+    expect(gps!.offRouteKm).toBeGreaterThan(50);
+    expect(off.byId.get('90002')!.lat).toBe(stations[4][2]);
+  });
+
+  it('is a no-op for non-live snapshots or trains without a live route', () => {
+    const timetable = engine.snapshot(at(0, 11, 0));
+    expect(engine.withDeviceGps(timetable, '90002', fixAt(20, 71), at(0, 11, 0))).toBe(timetable);
+    const snap = liveSnapshotWithSchedule();
+    expect(engine.withDeviceGps(snap, 'nope', fixAt(20, 71), at(0, 11, 15))).toBe(snap);
   });
 });
