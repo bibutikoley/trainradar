@@ -1,0 +1,48 @@
+import type { LiveFeed, LiveSchedulesResponse, StationBoardResponse, TrainRunResponse } from './types';
+
+async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
+  const res = await fetch(url, { signal, headers: { Accept: 'application/json' } });
+  let body: unknown = null;
+  try {
+    body = await res.json();
+  } catch {
+    /* non-JSON error below */
+  }
+  if (body && typeof body === 'object') {
+    const typed = body as T & { ok?: boolean; error?: string };
+    if (!res.ok && typed.ok === undefined) {
+      return { ok: false, error: typed.error || `HTTP ${res.status}` } as unknown as T;
+    }
+    return typed;
+  }
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  throw new Error('Empty response from server');
+}
+
+export function fetchLiveFeed(signal?: AbortSignal): Promise<LiveFeed> {
+  return getJson<LiveFeed>('/api/live', signal);
+}
+
+export function fetchSchedules(signal?: AbortSignal): Promise<LiveSchedulesResponse> {
+  return getJson<LiveSchedulesResponse>('/api/schedules', signal);
+}
+
+export function fetchTrainRun(
+  trainNo: string,
+  startDate: string | undefined,
+  signal?: AbortSignal,
+): Promise<TrainRunResponse> {
+  const q = startDate ? `?startDate=${encodeURIComponent(startDate)}` : '';
+  return getJson<TrainRunResponse>(`/api/train/${encodeURIComponent(trainNo)}${q}`, signal);
+}
+
+export function fetchStationBoard(
+  code: string,
+  hours: number,
+  name: string | undefined,
+  signal?: AbortSignal,
+): Promise<StationBoardResponse> {
+  const q = new URLSearchParams({ hours: String(hours) });
+  if (name) q.set('name', name);
+  return getJson<StationBoardResponse>(`/api/station/${encodeURIComponent(code)}?${q.toString()}`, signal);
+}

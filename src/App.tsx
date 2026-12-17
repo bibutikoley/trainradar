@@ -1,0 +1,345 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { CategoryStrip, FiltersPanel } from './components/FiltersPanel';
+import { LoadingScreen } from './components/LoadingScreen';
+import { MapControls } from './components/MapControls';
+import { MapView, type MapApi } from './components/MapView';
+import { StationPanel } from './components/StationPanel';
+import { TopBar } from './components/TopBar';
+import { TrainPanel } from './components/TrainPanel';
+import { RadarEngine } from './lib/engine';
+import { useLiveFeed, useLiveSchedules } from './lib/hooks';
+import { deriveTracker, feedIsReady } from './lib/live';
+import type { BasemapKey, RadarData } from './lib/types';
+
+const ALL_CATS = [0, 1, 2, 3];
+const DATA_URL = `${import.meta.env.BASE_URL}data/radar.json`;
+
+function resolveStation(engine: RadarEngine, value: string): number | null {
+  const v = value.trim();
+  if (!v) return null;
+  const upper = v.toUpperCase();
+  const byCode = engine.stations.findIndex((s) => s[0].toUpperCase() === upper);
+  if (byCode >= 0) return byCode;
+  if (/^\d+$/.test(v)) {
+    const idx = Number(v);
+    if (idx >= 0 && idx < engine.stations.length) return idx;
+  }
+  const lower = v.toLowerCase();
+  const byName = engine.stations.findIndex((s) => s[1].toLowerCase() === lower);
+  return byName >= 0 ? byName : null;
+}
+
+export default function App() {
+  const [engine, setEngine] = useState<RadarEngine | null>(null);
+  const [loadStage, setLoadStage] = useState('Downloading the national timetable…');
+  const [error, setError] = useState<string | null>(null);
+  const [loadNonce, setLoadNonce] = useState(0);
+
+  const [clockMs, setClockMs] = useState(() => Date.now());
+  const [simTime, setSimTime] = useState<number | null>(null);
+  const [basemap, setBasemap] = useState<BasemapKey>('dark');
+  const [visibleCats, setVisibleCats] = useState<Set<number>>(() => new Set(ALL_CATS));
+  const [selectedTrainId, setSelectedTrainId] = useState<string | null>(null);
+  const [selectedStationIdx, setSelectedStationIdx] = useState<number | null>(null);
+  const [follow, setFollow] = useState(true);
+
+  const mapApiRef = useRef<MapApi | null>(null);
+  const engineRef = useRef<RadarEngine | null>(null);
+  engineRef.current = engine;
+  const nowMs = simTime ?? clockMs;
+  const nowMsRef = useRef(nowMs);
+  nowMsRef.current = nowMs;
+  const snapshotRef = useRef<ReturnType<RadarEngine['snapshot']> | null>(null);
+
+  // ---------- live NTES feed (polled independently of the map clock) ----------
+  const { feed: liveFeed, receivedAt: liveReceivedAt, error: liveError } = useLiveFeed(10_000);
+  const schedulesState = useLiveSchedules(
+    liveFeed && liveFeed.ok && liveFeed.scheduleVersion != null ? liveFeed.scheduleVersion : null,
+  );
+  const scheduleMap = schedulesState.schedules;
+  const scheduleCount = scheduleMap ? Object.keys(scheduleMap).length : 0;
+  const feedTrainCount = liveFeed?.trains.length ?? 0;
+  const schedulesReady =
+    feedTrainCount === 0 || scheduleCount > 0 || schedulesState.error !== null;
+  const liveFeedError = liveError ?? schedulesState.error;
+  const tracker = useMemo(
+    () =>
+      deriveTracker({
+        simTime,
+        feed: liveFeed,
+        receivedAt: liveReceivedAt,
+        error: liveFeedError,
+        schedulesReady,
+      }),
+    [simTime, liveFeed, liveReceivedAt, liveFeedError, schedulesReady],
+  );
+
+  // ---------- live clock ----------
+  useEffect(() => {
+    const id = window.setInterval(() => setClockMs(Date.now()), 1000);
+    const onVis = () => {
+      if (!document.hidden) setClockMs(Date.now());
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, []);
+
+  // ---------- load + build engine ----------
+  useEffect(() => {
+    let cancelled = false;
+    const ctrl = new AbortController();
+    setError(null);
+    setLoadStage('Downloading the national timetable…');
+
+    (async () => {
+      try {
+        const res = await fetch(DATA_URL, { signal: ctrl.signal });
+        if (!res.ok) throw new Error(`HTTP ${res.status} while fetching ${DATA_URL}`);
+        const data = (await res.json()) as RadarData;
+        if (cancelled) return;
+        setLoadStage(
+          `Plotting ${data.trains.length.toLocaleString('en-IN')} trains across ${data.stations.length.toLocaleString('en-IN')} stations…`,
+        );
+        // Let the browser paint the stage text before the synchronous build.
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 60));
+        if (cancelled) return;
+        const built = new RadarEngine(data);
+        if (cancelled) return;
+        setEngine(built);
+      } catch (err) {
+        if (cancelled || ctrl.signal.aborted) return;
+        const msg = err instanceof Error ? err.message : 'Unknown error';
+        setError(`Could not load the timetable dataset (${msg}). Make sure public/data/radar.json is being served.`);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      ctrl.abort();
+    };
+  }, [loadNonce]);
+
+  // ---------- derive snapshot for the current instant ----------
+  // Live mode: verified NTES running set + interpolation. Time-travel (sim) and the
+  // pre-first-sweep / API-failure fallback replay the published timetable instead.
+  const snapshot = useMemo(() => {
+    if (!engine) return null;
+    if (simTime === null && feedIsReady(liveFeed) && schedulesReady) {
+      return engine.liveSnapshot(liveFeed, nowMs, scheduleCount > 0 ? scheduleMap : null);
+    }
+    return engine.snapshot(nowMs);
+  }, [engine, nowMs, simTime, liveFeed, schedulesReady, scheduleMap, scheduleCount]);
+  snapshotRef.current = snapshot;
+  const selectedTrain = useMemo(
+    () => (engine && selectedTrainId ? (engine.byId.get(selectedTrainId) ?? null) : null),
+    [engine, selectedTrainId],
+  );
+
+  // ---------- deep link on first load ----------
+  useEffect(() => {
+    if (!engine) return;
+    const params = new URLSearchParams(window.location.search);
+    const t = params.get('train');
+    const st = params.get('station');
+    if (t && engine.byId.has(t)) {
+      const live =
+        snapshotRef.current?.byId.has(t) ?? engine.getLive(engine.byId.get(t)!, nowMsRef.current) !== null;
+      setSelectedTrainId(t);
+      setSelectedStationIdx(null);
+      setFollow(live);
+    } else if (st) {
+      const idx = resolveStation(engine, st);
+      if (idx !== null) {
+        setSelectedStationIdx(idx);
+        setSelectedTrainId(null);
+        setFollow(false);
+      }
+    }
+  }, [engine]);
+
+  // ---------- keep URL shareable ----------
+  useEffect(() => {
+    if (!engine) return;
+    const url = new URL(window.location.href);
+    if (selectedTrainId) {
+      url.searchParams.set('train', selectedTrainId);
+      url.searchParams.delete('station');
+    } else if (selectedStationIdx !== null) {
+      const station = engine.stations[selectedStationIdx];
+      url.searchParams.set('station', station ? station[0] : String(selectedStationIdx));
+      url.searchParams.delete('train');
+    } else {
+      url.searchParams.delete('train');
+      url.searchParams.delete('station');
+    }
+    const next = `${url.pathname}${url.search}${url.hash}`;
+    if (next !== `${window.location.pathname}${window.location.search}${window.location.hash}`) {
+      window.history.replaceState(null, '', next);
+    }
+  }, [engine, selectedTrainId, selectedStationIdx]);
+
+  // ---------- actions ----------
+  const handleSelectTrain = useCallback((id: string) => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    const train = eng.byId.get(id);
+    if (!train) return;
+    const live = snapshotRef.current?.byId.has(id) ?? engineRef.current?.getLive(train, nowMsRef.current) !== null;
+    setSelectedTrainId(id);
+    setSelectedStationIdx(null);
+    setFollow(live);
+  }, []);
+
+  const handleSelectStation = useCallback((idx: number) => {
+    setSelectedStationIdx(idx);
+    setSelectedTrainId(null);
+    setFollow(false);
+  }, []);
+
+  const handleClosePanels = useCallback(() => {
+    setSelectedTrainId(null);
+    setSelectedStationIdx(null);
+    setFollow(false);
+  }, []);
+
+  const handleToggleFollow = useCallback(() => setFollow((f) => !f), []);
+  const handleMapDrag = useCallback(() => setFollow(false), []);
+
+  const handleToggleCat = useCallback((idx: number) => {
+    setVisibleCats((prev) => {
+      const next = new Set(prev);
+      if (next.has(idx)) next.delete(idx);
+      else next.add(idx);
+      return next;
+    });
+  }, []);
+  const handleShowAllCats = useCallback(() => setVisibleCats(new Set(ALL_CATS)), []);
+  const handleSimTime = useCallback((ms: number | null) => setSimTime(ms), []);
+  const handleToggleBasemap = useCallback(
+    () => setBasemap((b) => (b === 'dark' ? 'light' : 'dark')),
+    [],
+  );
+
+  const handleZoomIn = useCallback(() => mapApiRef.current?.zoomIn(), []);
+  const handleZoomOut = useCallback(() => mapApiRef.current?.zoomOut(), []);
+  const handleResetView = useCallback(() => mapApiRef.current?.resetView(), []);
+
+  const handleRetry = useCallback(() => {
+    setEngine(null);
+    setError(null);
+    setLoadStage('Downloading the national timetable…');
+    setLoadNonce((n) => n + 1);
+  }, []);
+
+  // Stop following if time-travel makes the selected train inactive.
+  useEffect(() => {
+    if (!snapshot || !selectedTrainId) return;
+    if (follow && !snapshot.byId.has(selectedTrainId)) setFollow(false);
+  }, [snapshot, selectedTrainId, follow]);
+
+  // Esc closes the overlay panels.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+        return;
+      }
+      if (selectedTrainId || selectedStationIdx !== null) handleClosePanels();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [selectedTrainId, selectedStationIdx, handleClosePanels]);
+
+  return (
+    <div className="relative h-full w-full overflow-hidden bg-[#05070d] text-slate-100">
+      {engine && snapshot ? (
+        <>
+          <MapView
+            engine={engine}
+            snapshot={snapshot}
+            selectedTrain={selectedTrain}
+            selectedStationIdx={selectedStationIdx}
+            visibleCats={visibleCats}
+            basemap={basemap}
+            follow={follow}
+            apiRef={mapApiRef}
+            onSelectTrain={handleSelectTrain}
+            onMapDrag={handleMapDrag}
+          />
+
+          <TopBar
+            engine={engine}
+            snapshot={snapshot}
+            clockMs={clockMs}
+            simTime={simTime}
+            tracker={tracker}
+            onSimTime={handleSimTime}
+            onSelectTrain={handleSelectTrain}
+            onSelectStation={handleSelectStation}
+          />
+
+          <FiltersPanel
+            visible={visibleCats}
+            counts={snapshot.counts}
+            total={snapshot.total}
+            movingCount={snapshot.movingCount}
+            haltedCount={snapshot.haltedCount}
+            tracker={tracker}
+            clockMs={clockMs}
+            onToggle={handleToggleCat}
+            onShowAll={handleShowAllCats}
+          />
+          <CategoryStrip visible={visibleCats} counts={snapshot.counts} onToggle={handleToggleCat} />
+
+          <MapControls
+            basemap={basemap}
+            onToggleBasemap={handleToggleBasemap}
+            onZoomIn={handleZoomIn}
+            onZoomOut={handleZoomOut}
+            onReset={handleResetView}
+          />
+
+          {selectedTrain && (
+            <TrainPanel
+              key={selectedTrain.id}
+              engine={engine}
+              train={selectedTrain}
+              snapshot={snapshot}
+              simulated={simTime !== null}
+              follow={follow}
+              onToggleFollow={handleToggleFollow}
+              onClose={handleClosePanels}
+              onSelectStation={handleSelectStation}
+            />
+          )}
+
+          {selectedStationIdx !== null && engine.stations[selectedStationIdx] && (
+            <StationPanel
+              key={selectedStationIdx}
+              engine={engine}
+              stationIdx={selectedStationIdx}
+              snapshot={snapshot}
+              simulated={simTime !== null}
+              onClose={handleClosePanels}
+              onSelectTrain={handleSelectTrain}
+            />
+          )}
+        </>
+      ) : (
+        <div
+          className="absolute inset-0"
+          style={{
+            background:
+              'radial-gradient(ellipse 70% 55% at 50% 42%, rgba(168,85,247,0.12), transparent 65%), #05070d',
+          }}
+        />
+      )}
+
+      {!engine && <LoadingScreen stage={loadStage} error={error} onRetry={handleRetry} />}
+    </div>
+  );
+}
