@@ -1,57 +1,30 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ComponentRef } from 'react';
+import { StyleSheet, View } from 'react-native';
 import {
   Map as MlMap,
   Marker,
   setWorkerUrl,
   type GeoJSONSource,
-  type MapGeoJSONFeature,
-  type MapMouseEvent,
   type MapOptions,
   type PaddingOptions,
   type RasterTileSource,
 } from 'maplibre-gl';
-import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
-import { BASEMAPS } from '../lib/basemaps';
-import { CATEGORIES } from '../lib/categories';
+import { BASEMAPS } from '../core/basemaps';
+import { CATEGORIES } from '../core/categories';
 import {
   liveRouteCoordinates,
   routeCoordinates,
   travelledCoordinates,
-  type RadarEngine,
+  type LiveTrain,
   type Snapshot,
-  type TrainRuntime,
-} from '../lib/engine';
-import { formatDelayMinutes, formatEta } from '../lib/format';
-import { circlePolygon, round } from '../lib/geo';
-import type { DeviceLocationFix } from '../lib/types';
+} from '../core/engine';
+import { circlePolygon, round } from '../core/geo';
+import type { BasemapKey, DeviceLocationFix } from '../core/types';
+import type { RadarMapHandle, RadarMapProps } from './RadarMap.types';
 
-export interface MapApi {
-  zoomIn: () => void;
-  zoomOut: () => void;
-  resetView: () => void;
-}
-
-interface MapViewProps {
-  engine: RadarEngine;
-  snapshot: Snapshot | null;
-  selectedTrain: TrainRuntime | null;
-  selectedStationIdx: number | null;
-  visibleCats: Set<number>;
-  basemap: 'dark' | 'light';
-  follow: boolean;
-  /** Opt-in device location fix (null when location sharing is off). */
-  userFix: DeviceLocationFix | null;
-  /** Increment to fly the camera to the user's device location. */
-  centerUserNonce: number;
-  apiRef: React.MutableRefObject<MapApi | null>;
-  onSelectTrain: (id: string) => void;
-  onMapDrag: () => void;
-}
-
-// MapLibre's default worker URL is resolved relative to its own module, which breaks
-// inside Vite's dependency pre-bundle and hashed production chunks. Point it at the
-// worker file Vite serves/emits for us instead.
-setWorkerUrl(maplibreWorkerUrl);
+// The worker is copied to public/vendor so Metro doesn't have to resolve MapLibre's
+// internal worker URL (same workaround the old Vite build needed).
+setWorkerUrl('/vendor/maplibre-gl-worker.mjs');
 
 const INDIA_BOUNDS: [[number, number], [number, number]] = [
   [67.6, 6.2],
@@ -65,25 +38,23 @@ const EMPTY_LINE = (): GeoJSON.Feature => ({
   geometry: { type: 'LineString', coordinates: [] },
 });
 
-/** Padding that keeps camera targets clear of the header, filters and drawer. */
 function viewPadding(): PaddingOptions {
+  if (typeof window === 'undefined') return { top: 80, bottom: 40, left: 20, right: 20 };
   const w = window.innerWidth;
   const h = window.innerHeight;
   if (w >= 1024) return { top: 88, bottom: 56, left: 300, right: 456 };
-  // Mobile: keep the selected train/station in the strip between the header + category
-  // chips on top and the bottom sheet (max 68vh) below.
   const top = Math.min(156, Math.round(h * 0.22));
   const bottom = Math.round(h * 0.7);
   return { top, bottom, left: 14, right: 14 };
 }
 
 function initialPadding(): PaddingOptions {
+  if (typeof window === 'undefined') return { top: 80, bottom: 40, left: 20, right: 20 };
   const w = window.innerWidth;
   if (w >= 1024) return { top: 86, bottom: 44, left: 308, right: 24 };
   return { top: 166, bottom: 28, left: 12, right: 12 };
 }
 
-/** Draws a north-pointing dart used for train markers; rotated on the map by bearing. */
 function drawArrowIcon(color: string): ImageData {
   const size = 64;
   const canvas = document.createElement('canvas');
@@ -103,7 +74,6 @@ function drawArrowIcon(color: string): ImageData {
   ctx.lineWidth = 4.5;
   ctx.strokeStyle = 'rgba(3, 7, 18, 0.92)';
   ctx.stroke();
-  // subtle spine highlight
   ctx.beginPath();
   ctx.moveTo(32, 13);
   ctx.lineTo(32, 37);
@@ -114,13 +84,7 @@ function drawArrowIcon(color: string): ImageData {
   return ctx.getImageData(0, 0, size, size);
 }
 
-interface HoverState {
-  id: string;
-  x: number;
-  y: number;
-}
-
-export function MapView({
+export function RadarMap({
   engine,
   snapshot,
   selectedTrain,
@@ -130,29 +94,26 @@ export function MapView({
   follow,
   userFix,
   centerUserNonce,
-  apiRef,
+  mapRef: handleRef,
   onSelectTrain,
   onMapDrag,
-}: MapViewProps) {
-  const containerRef = useRef<HTMLDivElement | null>(null);
+}: RadarMapProps) {
+  const containerRef = useRef<ComponentRef<typeof View> | null>(null);
   const mapRef = useRef<MlMap | null>(null);
   const markerRef = useRef<Marker | null>(null);
   const markerElRef = useRef<HTMLDivElement | null>(null);
   const stationMarkerRef = useRef<Marker | null>(null);
-  /** Timestamp (performance.now) until which per-tick follow eases must not interrupt a selection flyTo. */
   const flyHoldRef = useRef(0);
-  const [ready, setReady] = useState(false);
-  const [hover, setHover] = useState<HoverState | null>(null);
-
-  const snapshotRef = useRef(snapshot);
+  const hadUserFixRef = useRef(false);
+  const userFixRef = useRef<DeviceLocationFix | null>(userFix);
+  userFixRef.current = userFix;
+  const snapshotRef = useRef<Snapshot>(snapshot);
   snapshotRef.current = snapshot;
   const onSelectTrainRef = useRef(onSelectTrain);
   onSelectTrainRef.current = onSelectTrain;
   const onMapDragRef = useRef(onMapDrag);
   onMapDragRef.current = onMapDrag;
-  const userFixRef = useRef<DeviceLocationFix | null>(userFix);
-  userFixRef.current = userFix;
-  const hadUserFixRef = useRef(false);
+  const [ready, setReady] = useState(false);
 
   const removeSelectedMarker = () => {
     markerRef.current?.remove();
@@ -162,9 +123,8 @@ export function MapView({
 
   // ---- create the map once ----
   useEffect(() => {
-    const container = containerRef.current;
-    if (!container) return;
-
+    const raw = containerRef.current as unknown as HTMLElement | null;
+    if (!raw) return;
     const base = BASEMAPS.dark;
     const style = {
       version: 8,
@@ -207,7 +167,7 @@ export function MapView({
     } as unknown as MapOptions['style'];
 
     const map = new MlMap({
-      container,
+      container: raw,
       style,
       center: [79.0, 22.6],
       zoom: 4.5,
@@ -223,16 +183,14 @@ export function MapView({
     map.touchZoomRotate.disableRotation();
 
     map.on('load', () => {
-      // Arrow sprites per category.
       for (const cat of CATEGORIES) {
         try {
           map.addImage(`arrow-${cat.key}`, drawArrowIcon(cat.color));
         } catch {
-          /* image already exists (hot reload) */
+          /* already exists */
         }
       }
 
-      // ---- selected route & stops (below train arrows) ----
       map.addSource('sel-glow', { type: 'geojson', data: EMPTY_LINE() });
       map.addLayer({
         id: 'sel-glow',
@@ -288,7 +246,6 @@ export function MapView({
         },
       });
 
-      // ---- all running trains ----
       map.addSource('trains', { type: 'geojson', data: EMPTY_FC() });
       map.addLayer({
         id: 'trains-arrows',
@@ -319,7 +276,6 @@ export function MapView({
         },
       });
 
-      // ---- opt-in device location (blue dot + accuracy circle) ----
       map.addSource('user-accuracy', { type: 'geojson', data: EMPTY_FC() });
       map.addLayer({
         id: 'user-accuracy-fill',
@@ -352,7 +308,6 @@ export function MapView({
         },
       });
 
-      // ---- interactions ----
       map.on('click', 'trains-arrows', (e) => {
         const id = e.features?.[0]?.properties?.id;
         if (typeof id === 'string' && id) onSelectTrainRef.current(id);
@@ -362,12 +317,6 @@ export function MapView({
       });
       map.on('mouseleave', 'trains-arrows', () => {
         map.getCanvas().style.cursor = '';
-        setHover(null);
-      });
-      map.on('mousemove', 'trains-arrows', (e: MapMouseEvent & { features?: MapGeoJSONFeature[] }) => {
-        const id = e.features?.[0]?.properties?.id;
-        if (typeof id !== 'string') return;
-        setHover({ id, x: e.point.x, y: e.point.y });
       });
       map.on('dragstart', () => onMapDragRef.current());
 
@@ -385,12 +334,12 @@ export function MapView({
     };
   }, []);
 
-  // ---- expose imperative map controls ----
+  // ---- imperative handle ----
   useEffect(() => {
     if (!ready) return;
     const map = mapRef.current;
     if (!map) return;
-    apiRef.current = {
+    const handle: RadarMapHandle = {
       zoomIn: () => map.zoomIn({ duration: 260 }),
       zoomOut: () => map.zoomOut({ duration: 260 }),
       resetView: () => {
@@ -398,19 +347,19 @@ export function MapView({
         map.fitBounds(INDIA_BOUNDS, { padding: initialPadding(), duration: 1100, maxZoom: 6.2 });
       },
     };
+    handleRef.current = handle;
     return () => {
-      apiRef.current = null;
+      if (handleRef.current === handle) handleRef.current = null;
     };
-  }, [ready, apiRef]);
+  }, [ready, handleRef]);
 
   // ---- per-second train positions ----
   useEffect(() => {
-    if (!ready || !snapshot) return;
+    if (!ready) return;
     const map = mapRef.current;
     if (!map) return;
     const source = map.getSource('trains') as GeoJSONSource | undefined;
     if (!source) return;
-
     const features: GeoJSON.Feature[] = [];
     for (const live of snapshot.live) {
       if (!visibleCats.has(live.train.cat)) continue;
@@ -427,7 +376,7 @@ export function MapView({
     void source.setData({ type: 'FeatureCollection', features });
   }, [snapshot, visibleCats, ready]);
 
-  // ---- opt-in device location layers + auto-center on first fix ----
+  // ---- device location layers + first-fix centering ----
   useEffect(() => {
     if (!ready) return;
     const map = mapRef.current;
@@ -484,7 +433,7 @@ export function MapView({
     if (!ready) return;
     const map = mapRef.current;
     if (!map) return;
-    const b = BASEMAPS[basemap];
+    const b = BASEMAPS[basemap as BasemapKey];
     const source = map.getSource('base') as RasterTileSource | undefined;
     source?.setTiles(b.tiles);
     const overlay = map.getSource('overlay') as RasterTileSource | undefined;
@@ -495,9 +444,7 @@ export function MapView({
     map.setPaintProperty('base', 'raster-hue-rotate', b.raster.hueRotate);
     map.setPaintProperty('base-overlay', 'raster-opacity', b.overlayTiles.length ? 1 : 0);
     map.setPaintProperty('base-overlay', 'raster-brightness-max', b.overlayBrightnessMax);
-    if (map.getLayer('sel-glow')) {
-      map.setPaintProperty('sel-glow', 'line-opacity', b.glowOpacity);
-    }
+    if (map.getLayer('sel-glow')) map.setPaintProperty('sel-glow', 'line-opacity', b.glowOpacity);
   }, [basemap, ready]);
 
   // ---- selection: full route + fly to ----
@@ -509,7 +456,6 @@ export function MapView({
     const stopsSrc = map.getSource('sel-stops') as GeoJSONSource | undefined;
     const doneSrc = map.getSource('sel-done') as GeoJSONSource | undefined;
     const glowSrc = map.getSource('sel-glow') as GeoJSONSource | undefined;
-    setHover(null);
     removeSelectedMarker();
 
     if (!selectedTrain) {
@@ -536,9 +482,9 @@ export function MapView({
     void stopsSrc?.setData({
       type: 'FeatureCollection',
       features: coords.map((c) => ({
-        type: 'Feature',
+        type: 'Feature' as const,
         properties: { color },
-        geometry: { type: 'Point', coordinates: c },
+        geometry: { type: 'Point' as const, coordinates: c },
       })),
     });
 
@@ -565,7 +511,7 @@ export function MapView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedTrain?.id, ready]);
 
-  // ---- selection: station marker + fly to ----
+  // ---- station marker + fly to ----
   useEffect(() => {
     if (!ready) return;
     const map = mapRef.current;
@@ -577,7 +523,9 @@ export function MapView({
     if (!station) return;
     const el = document.createElement('div');
     el.className = 'station-marker';
-    stationMarkerRef.current = new Marker({ element: el, anchor: 'center' }).setLngLat([station[3], station[2]]).addTo(map);
+    stationMarkerRef.current = new Marker({ element: el, anchor: 'center' })
+      .setLngLat([station[3], station[2]])
+      .addTo(map);
     map.flyTo({
       center: [station[3], station[2]],
       zoom: Math.max(map.getZoom(), 8.2),
@@ -587,28 +535,26 @@ export function MapView({
     });
   }, [selectedStationIdx, ready, engine]);
 
-  // ---- per-tick: travelled line, selected marker, follow camera ----
+  // ---- per tick: travelled line, selected marker, follow camera ----
   useEffect(() => {
     if (!ready) return;
     const map = mapRef.current;
     if (!map) return;
     const doneSrc = map.getSource('sel-done') as GeoJSONSource | undefined;
-    const live = selectedTrain && snapshot ? snapshot.byId.get(selectedTrain.id) ?? null : null;
-
+    const live: LiveTrain | null = selectedTrain ? (snapshot.byId.get(selectedTrain.id) ?? null) : null;
     if (!selectedTrain || !live) {
       void doneSrc?.setData(EMPTY_LINE());
       removeSelectedMarker();
       return;
     }
-
     const coords = travelledCoordinates(engine, live);
-    const safeCoords: [number, number][] = coords.length >= 2 ? coords : [[live.lon, live.lat], [live.lon, live.lat]];
+    const safeCoords: [number, number][] =
+      coords.length >= 2 ? coords : [[live.lon, live.lat], [live.lon, live.lat]];
     void doneSrc?.setData({
       type: 'Feature',
       properties: { doneColor: BASEMAPS[basemap].doneColor },
       geometry: { type: 'LineString', coordinates: safeCoords },
     });
-
     if (!markerRef.current) {
       const el = document.createElement('div');
       el.className = 'selected-marker';
@@ -620,91 +566,17 @@ export function MapView({
         .setLngLat([live.lon, live.lat])
         .addTo(map);
     }
-    const marker = markerRef.current;
-    marker.setLngLat([live.lon, live.lat]);
-    marker.setRotation(live.bearing);
+    markerRef.current.setLngLat([live.lon, live.lat]);
+    markerRef.current.setRotation(live.bearing);
     markerElRef.current?.style.setProperty('--sm-color', selectedTrain.catColor);
-
     if (follow && performance.now() >= flyHoldRef.current) {
       map.easeTo({ center: [live.lon, live.lat], padding: viewPadding(), duration: 940, essential: true });
     }
   }, [snapshot, selectedTrain, follow, ready, basemap, engine]);
 
-  const hoverLive = snapshot && hover ? snapshot.byId.get(hover.id) ?? null : null;
-  const tooltip = useMemo(() => {
-    if (!snapshot || !hover || !hoverLive) return null;
-    const live = hoverLive;
-    const train = live.train;
-    const route = live.route;
-    const delayMin = live.live?.delayMin ?? null;
-    const delayText =
-      live.live && delayMin != null ? (delayMin > 0 ? ` · ${formatDelayMinutes(delayMin)} late` : ' · on time') : '';
-    if (live.phase === 'halted') {
-      const code = route
-        ? (route.stops[live.segIndex]?.code ?? '')
-        : engine.stations[train.stationIds[live.segIndex]][0];
-      const remain =
-        live.haltDepAbsMin != null ? live.haltDepAbsMin - snapshot.nowMin : train.dep[live.segIndex] - live.progressMin;
-      return `${remain > 0 ? `At ${code} · departs ${formatEta(remain)}` : `At ${code}`}${delayText}`;
-    }
-    const nextCode = route
-      ? (route.stops[live.nextIdx]?.code ?? '')
-      : engine.stations[train.stationIds[live.nextIdx]][0];
-    return `${Math.round(live.speedKmh)} km/h · next ${nextCode} ${formatEta(live.etaMin)}${delayText}`;
-  }, [hover, hoverLive, engine, snapshot]);
-
-  // Keep the tooltip inside the map area not covered by the header, side panels or drawer.
-  let tipLeft = 0;
-  let tipTop = 0;
-  if (hover) {
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    const tipW = 300;
-    const tipH = 62;
-    const leftBound = vw >= 1024 ? 300 : 8;
-    const hasDrawer = vw >= 1024 && (selectedTrain !== null || selectedStationIdx !== null);
-    const rightBound = hasDrawer ? vw - 450 : vw - 8;
-    tipLeft = hover.x + 16;
-    if (tipLeft + tipW > rightBound) tipLeft = hover.x - 16 - tipW;
-    tipLeft = Math.max(leftBound, Math.min(tipLeft, rightBound - tipW));
-    tipTop = hover.y + 18;
-    if (tipTop + tipH > vh - 12) tipTop = hover.y - 16 - tipH;
-    tipTop = Math.max(84, tipTop);
-  }
-
-  return (
-    <div className="absolute inset-0">
-      {/* MapLibre's own CSS sets position:relative on its container (unlayered, so it beats
-          Tailwind utilities); size it via a plain parent instead. */}
-      <div ref={containerRef} className="h-full w-full" />
-      {basemap === 'dark' && <div className="map-vignette pointer-events-none absolute inset-0 z-[1]" />}
-      {hover && hoverLive && tooltip && (
-        <div
-          className="map-tooltip animate-fade-in"
-          style={{ left: tipLeft, top: tipTop }}
-        >
-          <div className="flex items-center gap-2">
-            <span
-              className="h-2 w-2 shrink-0 rounded-full"
-              style={{ background: hoverLive.train.catColor, boxShadow: `0 0 10px ${hoverLive.train.catColor}` }}
-            />
-            <span className="font-mono text-[11px] text-white/55">{hoverLive.train.id}</span>
-            <span className="truncate text-xs font-semibold text-white">{hoverLive.route?.name ?? hoverLive.train.name}</span>
-          </div>
-          <div className="mt-1 flex items-center gap-1.5 pl-4 text-[11px] text-white/60">
-            <span>{tooltip}</span>
-            {hoverLive.live?.gps ? (
-              <span className="shrink-0 rounded border border-sky-400/30 bg-sky-400/10 px-1 py-px text-[7.5px] font-bold uppercase tracking-[0.1em] text-sky-200">
-                GPS · device
-              </span>
-            ) : hoverLive.live ? (
-              <span className="shrink-0 rounded border border-emerald-400/25 bg-emerald-400/10 px-1 py-px text-[7.5px] font-bold uppercase tracking-[0.1em] text-emerald-300">
-                NTES
-              </span>
-            ) : null}
-          </div>
-        </div>
-      )}
-    </div>
-  );
+  return <View ref={containerRef} style={styles.container} />;
 }
+
+const styles = StyleSheet.create({
+  container: { flex: 1, backgroundColor: '#05070d' },
+});

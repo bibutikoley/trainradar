@@ -1,7 +1,9 @@
-import { memo, useEffect, useRef, type RefObject } from 'react';
-import { ArrowRight, Compass, Crosshair, Info, Moon, Radio, TrainFront, X } from 'lucide-react';
-import { CATEGORIES } from '../lib/categories';
-import type { LiveRoute, LiveTrain, RadarEngine, Snapshot, TrainRuntime } from '../lib/engine';
+import { useEffect, useMemo, useRef } from 'react';
+import { FlatList, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { ArrowRight, Compass, Crosshair, Info, Moon, Radio, TrainFront, X } from 'lucide-react-native';
+import { CATEGORIES } from '../core/categories';
+import type { LiveRoute, LiveTrain, RadarEngine, Snapshot, TrainRuntime } from '../core/engine';
 import {
   describeAbsMin,
   formatAbsMinClock,
@@ -11,16 +13,18 @@ import {
   formatMinutesAgo,
   prettyStation,
   type AbsMinDateLabel,
-} from '../lib/format';
-import { useTrainRun } from '../lib/hooks';
-import { NTES_TO_RADAR_STATION } from '../lib/live';
-import type { DeviceLocationFix, DeviceLocationStatus, NtesRunStop } from '../lib/types';
+} from '../core/format';
+import { NTES_TO_RADAR_STATION } from '../core/live';
+import type { DeviceLocationFix, DeviceLocationStatus, NtesRunStop } from '../core/types';
+import { useTrainRun } from '../hooks';
+import { C, F, glassShadow } from '../theme';
 
 interface TrainPanelProps {
   engine: RadarEngine;
   train: TrainRuntime;
   snapshot: Snapshot;
   simulated: boolean;
+  desktop: boolean;
   follow: boolean;
   deviceLocation: { status: DeviceLocationStatus; fix: DeviceLocationFix | null; error: string | null };
   gpsActive: boolean;
@@ -30,9 +34,22 @@ interface TrainPanelProps {
   onSelectStation: (stationIdx: number) => void;
 }
 
+interface TimelineRow {
+  key: string;
+  stationIdx: number;
+  code: string;
+  name: string;
+  distKm: number;
+  arrAbs: number;
+  depAbs: number;
+  delayMin: number;
+  platform: string;
+  hasHit: boolean;
+}
+
+const hoverPointer = Platform.select({ web: { cursor: 'pointer' } as object, default: {} });
 const fmtInt = (n: number) => Math.round(n).toLocaleString('en-IN');
 
-/** Compact duration without the "in " prefix: 42m, 1h 05m, 2d 3h. */
 function etaShort(minutes: number): string {
   return formatEta(minutes).replace('in ', '');
 }
@@ -44,9 +61,39 @@ function dayChip(info: AbsMinDateLabel): string {
   return info.shortDate;
 }
 
-function lineClamp2(text: string, max = 150): string {
-  if (text.length <= max) return text;
-  return `${text.slice(0, max - 1).trimEnd()}…`;
+function pickRunStop(list: NtesRunStop[], schedArr: number, schedDep: number): NtesRunStop {
+  if (list.length === 1) return list[0];
+  let best = list[0];
+  let bestDiff = Infinity;
+  for (const s of list) {
+    const ca = s.etaAbs ?? s.staAbs ?? s.etdAbs ?? s.stdAbs ?? 0;
+    const cd = s.etdAbs ?? s.stdAbs ?? s.etaAbs ?? s.staAbs ?? ca;
+    const diff = Math.abs(ca - schedArr) + Math.abs(cd - schedDep);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      best = s;
+    }
+  }
+  return best;
+}
+
+function Stat({ label, value, unit, sub }: { label: string; value: string; unit?: string; sub?: string }) {
+  return (
+    <View style={styles.stat}>
+      <Text style={styles.statLabel} numberOfLines={1}>
+        {label.toUpperCase()}
+      </Text>
+      <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 3, marginTop: 5 }}>
+        <Text style={styles.statValue}>{value}</Text>
+        {unit ? <Text style={styles.statUnit}>{unit}</Text> : null}
+      </View>
+      {sub ? (
+        <Text style={styles.statSub} numberOfLines={1}>
+          {sub}
+        </Text>
+      ) : null}
+    </View>
+  );
 }
 
 export function TrainPanel({
@@ -54,6 +101,7 @@ export function TrainPanel({
   train,
   snapshot,
   simulated,
+  desktop,
   follow,
   deviceLocation,
   gpsActive,
@@ -62,20 +110,23 @@ export function TrainPanel({
   onClose,
   onSelectStation,
 }: TrainPanelProps) {
+  const insets = useSafeAreaInsets();
+  const listRef = useRef<FlatList<TimelineRow> | null>(null);
+  const listHeightRef = useRef(0);
+  const headerHeightRef = useRef(0);
+  const autoScrollRef = useRef(true);
   const live: LiveTrain | null = snapshot.byId.get(train.id) ?? null;
-  const isGps = Boolean(live?.live?.gps);
-  const gpsInfo = live?.live?.gps;
   const isLiveSnapshot = snapshot.mode === 'live';
   const isNtesLive = Boolean(live?.live);
   const route: LiveRoute | null = live?.route ?? null;
+  const isGps = Boolean(live?.live?.gps);
+  const gpsInfo = live?.live?.gps;
   const nextRun = live ? null : engine.nextRun(train, snapshot.nowMs);
   const meta = CATEGORIES[train.cat] ?? CATEGORIES[3];
   const origin = engine.stations[train.sourceStation];
   const dest = engine.stations[train.destStation];
   const refDay = snapshot.dayIndex;
-  const depAbs = live ? live.originDepAbsMin : nextRun ? nextRun.depAbsMin : refDay * 1440 + train.originTodMin;
 
-  // NTES stop-level detail (actual/expected times, platforms, coach order) for live trains.
   const { data: runData, loading: runLoading, error: runError } = useTrainRun(
     train.id,
     live?.live?.startDate,
@@ -87,8 +138,6 @@ export function TrainPanel({
     ? (run.stops.find((s) => s.code === run.nextStoppageCode && s.platform)?.platform ?? '')
     : '';
 
-  // Header identity: NTES current route wins for live trains (the open timetable dataset
-  // can pair some train numbers with stale/other routes).
   const headerName = route ? route.name : train.name;
   const headerSrcCode = route ? route.srcCode : origin[0];
   const headerSrcName = route ? route.srcName : origin[1];
@@ -110,56 +159,39 @@ export function TrainPanel({
   const nextIdx = live ? live.nextIdx : -1;
   const focusIdx = live ? (live.phase === 'halted' ? live.segIndex : live.nextIdx) : 0;
 
-  // Scroll the timeline to the live position whenever the selected train or its next stop changes.
-  const scrollRef = useRef<HTMLDivElement | null>(null);
-  const targetRef = useRef<HTMLLIElement | null>(null);
-  useEffect(() => {
-    const raf = requestAnimationFrame(() => {
-      const c = scrollRef.current;
-      const t = targetRef.current;
-      if (!c || !t) return;
-      c.scrollTop = Math.max(0, t.offsetTop - c.clientHeight * 0.34);
-    });
-    return () => cancelAnimationFrame(raf);
-  }, [train.id, focusIdx]);
-
-  const radarNextStation = live && !route ? engine.stations[train.stationIds[live.nextIdx]] : null;
-  const radarHaltStation = live && !route && live.phase === 'halted' ? engine.stations[train.stationIds[live.segIndex]] : null;
   const nextStopLabel = live
     ? route
       ? {
           name: prettyStation(route.stops[live.nextIdx]?.name ?? ''),
           code: route.stops[live.nextIdx]?.code ?? '',
         }
-      : radarNextStation
-        ? { name: prettyStation(radarNextStation[1]), code: radarNextStation[0] }
-        : null
+      : (() => {
+          const st = engine.stations[train.stationIds[live.nextIdx]];
+          return st ? { name: prettyStation(st[1]), code: st[0] } : null;
+        })()
     : null;
   const haltStopLabel = live
     ? route
       ? live.phase === 'halted' && route.stops[live.segIndex]
         ? { name: prettyStation(route.stops[live.segIndex].name), code: route.stops[live.segIndex].code }
         : null
-      : radarHaltStation
-        ? { name: prettyStation(radarHaltStation[1]), code: radarHaltStation[0] }
+      : live.phase === 'halted'
+        ? (() => {
+            const st = engine.stations[train.stationIds[live.segIndex]];
+            return st ? { name: prettyStation(st[1]), code: st[0] } : null;
+          })()
         : null
     : null;
-  const nextRunInfo = nextRun ? describeAbsMin(nextRun.depAbsMin, refDay) : null;
 
   const afterDeparture =
     live && live.dayOffset < 0
       ? `Departed ${-live.dayOffset === 1 ? 'yesterday' : `${-live.dayOffset}d ago`} · ${formatAbsMinClock(live.originDepAbsMin)} IST`
       : `Departed ${formatAbsMinClock(live?.originDepAbsMin ?? 0)} IST`;
 
-  // Prefer NTES run-detail delay (LDEL, fresh & authoritative) over the fleet report text.
-  const delayMin: number | null = live?.live
-    ? (run?.delayMin ?? live.live.delayMin ?? null)
-    : null;
+  // Prefer NTES run-detail delay (LDEL) over the fleet report text.
+  const delayMin: number | null = live?.live ? (run?.delayMin ?? live.live.delayMin ?? null) : null;
   const currentDelayMin = delayMin ?? 0;
 
-  // When NTES run detail is loaded, prefer its projection for the next stop's expected
-  // arrival and the current halt's expected departure (the fleet interpolation only
-  // knows the reported event time).
   const findRunStop = (code: string | undefined): NtesRunStop | null => {
     if (!run || !code) return null;
     for (const s of run.stops) {
@@ -176,288 +208,546 @@ export function TrainPanel({
     if (fromRun != null) nextArrDisplayAbsMin = fromRun;
   }
   const etaDisplayMin = live ? Math.max(0, nextArrDisplayAbsMin - snapshot.nowMin) : 0;
-
   let haltDepDisplayAbsMin = live ? live.haltDepAbsMin : null;
   if (live && route && live.phase === 'halted') {
     const runHalt = findRunStop(route.stops[live.segIndex]?.code);
     const fromRun =
-      runHalt?.etdAbs ??
-      (runHalt?.stdAbs != null ? runHalt.stdAbs + (runHalt.delayDepMin ?? 0) : null);
+      runHalt?.etdAbs ?? (runHalt?.stdAbs != null ? runHalt.stdAbs + (runHalt.delayDepMin ?? 0) : null);
     if (fromRun != null) haltDepDisplayAbsMin = fromRun;
   }
-
   const nextArrClock = live ? formatAbsMinClock(nextArrDisplayAbsMin) : '';
   const haltDepClock = live && haltDepDisplayAbsMin != null ? formatAbsMinClock(haltDepDisplayAbsMin) : '';
   const haltRemain = live && haltDepDisplayAbsMin != null ? haltDepDisplayAbsMin - snapshot.nowMin : 0;
+
   const reportStationName = live?.live
     ? live.live.eventStationName ||
       (route ? (route.stops[live.live.eventStopIdx]?.name ?? '') : '') ||
       (live ? (engine.stations[train.stationIds[live.segIndex]]?.[1] ?? '') : '')
     : '';
 
-  const scheduledAvg = train.totalKm / (train.durationMin / 60);
   const progressTotalKm = live ? live.totalKm : train.totalKm;
   const progressPercent = live ? live.progress * 100 : 0;
+  const scheduledAvg = train.totalKm / (train.durationMin / 60);
+  const depAbsForRun = live ? live.originDepAbsMin : nextRun ? nextRun.depAbsMin : refDay * 1440 + train.originTodMin;
+  const nextRunInfo = nextRun ? describeAbsMin(nextRun.depAbsMin, refDay) : null;
 
-  const srcStationButton = (idx: number, code: string, name: string, align: 'left' | 'right') => {
-    const cls = align === 'left' ? 'text-left' : 'text-right';
+  // ---------- timeline rows ----------
+  const timelineRows = useMemo<TimelineRow[]>(() => {
+    if (live && route) {
+      const stops = route.stops;
+      const runByCode = new Map<string, NtesRunStop[]>();
+      if (run?.stops) {
+        for (const s of run.stops) {
+          const alias = NTES_TO_RADAR_STATION[s.code];
+          for (const code of alias ? [s.code, alias] : [s.code]) {
+            const list = runByCode.get(code);
+            if (list) list.push(s);
+            else runByCode.set(code, [s]);
+          }
+        }
+      }
+      const n = stops.length;
+      const hits: (NtesRunStop | null)[] = new Array(n).fill(null);
+      const hitDelay: number[] = new Array(n).fill(0);
+      for (let i = 0; i < n; i++) {
+        const stop = stops[i];
+        const candidates = runByCode.get(stop.code);
+        if (!candidates || candidates.length === 0) continue;
+        const hit = pickRunStop(
+          candidates,
+          live.originDepAbsMin + stop.arrOff,
+          live.originDepAbsMin + stop.depOff,
+        );
+        hits[i] = hit;
+        hitDelay[i] =
+          i === 0
+            ? (hit.delayDepMin ?? hit.delayArrMin ?? 0)
+            : i === n - 1
+              ? (hit.delayArrMin ?? hit.delayDepMin ?? 0)
+              : Math.max(hit.delayArrMin ?? 0, hit.delayDepMin ?? 0);
+      }
+      const prevHit = new Int32Array(n).fill(-1);
+      let lastHit = -1;
+      for (let i = 0; i < n; i++) {
+        if (hits[i]) lastHit = i;
+        prevHit[i] = lastHit;
+      }
+      const nextHit = new Int32Array(n).fill(-1);
+      let nextH = -1;
+      for (let i = n - 1; i >= 0; i--) {
+        if (hits[i]) nextH = i;
+        nextHit[i] = nextH;
+      }
+      return stops.map((stop, i) => {
+        const schedArr = live.originDepAbsMin + stop.arrOff;
+        const schedDep = live.originDepAbsMin + stop.depOff;
+        let shift = currentDelayMin;
+        const p = prevHit[i];
+        const q = nextHit[i];
+        if (p >= 0 && q >= 0) {
+          const frac = q > p ? (i - p) / (q - p) : 0;
+          shift = hitDelay[p] + (hitDelay[q] - hitDelay[p]) * frac;
+        } else if (p >= 0) shift = hitDelay[p];
+        else if (q >= 0) shift = hitDelay[q];
+
+        let arrAbs = schedArr + shift;
+        let depAbs = schedDep + shift;
+        let delay = 0;
+        let platform = '';
+        let hasHit = false;
+        const hit = hits[i];
+        if (hit) {
+          hasHit = true;
+          platform = hit.platform || '';
+          if (i === 0) {
+            const t0 = hit.etdAbs ?? hit.stdAbs ?? hit.etaAbs ?? hit.staAbs;
+            const dep = t0 ?? schedDep + (hit.delayDepMin ?? hit.delayArrMin ?? shift);
+            arrAbs = dep;
+            depAbs = dep;
+            delay = hit.delayDepMin ?? hit.delayArrMin ?? 0;
+          } else if (i === n - 1) {
+            const tl = hit.etaAbs ?? hit.staAbs ?? hit.etdAbs ?? hit.stdAbs;
+            const arr = tl ?? schedArr + (hit.delayArrMin ?? hit.delayDepMin ?? shift);
+            arrAbs = arr;
+            depAbs = arr;
+            delay = hit.delayArrMin ?? hit.delayDepMin ?? 0;
+          } else {
+            const ta = hit.etaAbs ?? hit.staAbs;
+            const td = hit.etdAbs ?? hit.stdAbs;
+            const da = hit.delayArrMin ?? hit.delayDepMin ?? shift;
+            const dd = hit.delayDepMin ?? hit.delayArrMin ?? shift;
+            arrAbs = ta ?? schedArr + da;
+            depAbs = td ?? schedDep + dd;
+            delay = Math.max(hit.delayArrMin ?? 0, hit.delayDepMin ?? 0);
+          }
+        }
+        return {
+          key: `${stop.code}-${i}`,
+          stationIdx: stop.stationIdx,
+          code: stop.code,
+          name: stop.name,
+          distKm: stop.distKm,
+          arrAbs,
+          depAbs,
+          delayMin: delay,
+          platform,
+          hasHit,
+        };
+      });
+    }
+
+    // Timetable rows (offline / simulation / active timetable fallback)
+    const rows: TimelineRow[] = [];
+    for (let i = 0; i < train.stopCount; i++) {
+      const stationIdx = train.stationIds[i];
+      const st = engine.stations[stationIdx];
+      if (!st) continue;
+      rows.push({
+        key: `${st[0]}-${i}`,
+        stationIdx,
+        code: st[0],
+        name: st[1],
+        distKm: train.cumKm[i],
+        arrAbs: depAbsForRun + train.arr[i],
+        depAbs: depAbsForRun + train.dep[i],
+        delayMin: 0,
+        platform: '',
+        hasHit: false,
+      });
+    }
+    return rows;
+  }, [live, route, run?.stops, currentDelayMin, train, engine, depAbsForRun]);
+
+  const extraKey = `${passedCount}|${nextIdx}|${haltedIdx}|${refDay}`;
+
+  const scrollToFocus = () => {
+    if (!timelineRows.length) return;
+    const target = Math.min(Math.max(focusIdx, 0), timelineRows.length - 1);
+    const y = Math.max(0, headerHeightRef.current + target * 54 - listHeightRef.current * 0.25);
+    try {
+      listRef.current?.scrollToOffset({ offset: y, animated: false });
+    } catch {
+      /* ignore scroll failures while list mounts */
+    }
+  };
+
+  // Auto-scroll timeline to the live position / next stop when it changes.
+  useEffect(() => {
+    if (!timelineRows.length) return;
+    const timer = setTimeout(scrollToFocus, 240);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [train.id, focusIdx, timelineRows.length]);
+
+  useEffect(() => {
+    autoScrollRef.current = true;
+  }, [train.id]);
+
+  const renderEndpoint = (idx: number, code: string, name: string, align: 'left' | 'right') => {
     const inner = (
       <>
-        <div className="font-mono text-[12px] font-semibold leading-none text-white/85 transition group-hover:text-fuchsia-200">
-          {code}
-        </div>
-        <div className="mt-1 truncate text-[10.5px] text-white/45 transition group-hover:text-white/70">
+        <Text style={[styles.endpointCode, align === 'right' && { textAlign: 'right' }]}>{code}</Text>
+        <Text style={[styles.endpointName, align === 'right' && { textAlign: 'right' }]} numberOfLines={1}>
           {prettyStation(name)}
-        </div>
+        </Text>
       </>
     );
     return idx >= 0 ? (
-      <button
-        type="button"
-        onClick={() => onSelectStation(idx)}
-        title={`Open ${prettyStation(name)} station board`}
-        className={`group min-w-0 flex-1 ${cls}`}
+      <Pressable
+        onPress={() => onSelectStation(idx)}
+        style={({ pressed }) => [{ flex: 1, minWidth: 0 }, pressed && { opacity: 0.75 }]}
       >
         {inner}
-      </button>
+      </Pressable>
     ) : (
-      <div className={`min-w-0 flex-1 ${cls}`}>{inner}</div>
+      <View style={{ flex: 1, minWidth: 0 }}>{inner}</View>
     );
   };
 
-  return (
-    <aside
-      className="drawer-shell glass animate-panel-in pointer-events-auto fixed inset-x-0 bottom-0 z-40 flex max-h-[68vh] flex-col overflow-hidden rounded-t-3xl lg:inset-x-auto lg:bottom-3 lg:right-4 lg:top-[80px] lg:max-h-none lg:w-[406px] lg:rounded-2xl"
-      aria-label={`Train ${train.id} ${headerName}`}
-    >
-      <div className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-white/15 lg:hidden" />
+  const renderRow = ({ item, index }: { item: TimelineRow; index: number }) => {
+    const arrInfo = describeAbsMin(item.arrAbs, refDay);
+    const depInfo = describeAbsMin(item.depAbs, refDay);
+    const isHere = haltedIdx !== null && haltedIdx === index;
+    const isNext = nextIdx === index && !isHere;
+    const isPassed = index < passedCount;
+    const isLast = index === timelineRows.length - 1;
+    const prevDayOffset = index === 0 ? null : Math.floor(timelineRows[index - 1].arrAbs / 1440) - refDay;
+    const showArrChip = index === 0 || arrInfo.dayOffset !== prevDayOffset;
+    const showDepChip = depInfo.dayOffset !== arrInfo.dayOffset;
+    const timeColor = isHere || isNext ? '#fff' : isPassed ? C.textFaint : C.textSoft;
+    const topPassed = index > 0 && index <= passedCount;
+    const bottomPassed = !isLast && index < passedCount;
 
-      {/* ---------- Header ---------- */}
-      <div className="shrink-0 px-4 pb-3 pt-3 lg:px-5 lg:pt-4">
-        <div className="flex items-center gap-1.5">
-          <span
-            className="inline-flex items-center gap-1.5 rounded-md border px-1.5 py-0.5 text-[9.5px] font-bold uppercase tracking-[0.12em]"
-            style={{ borderColor: `${meta.color}45`, background: `${meta.color}14`, color: meta.color }}
-          >
-            <span className="h-1.5 w-1.5 rounded-full" style={{ background: meta.color }} />
-            {meta.label}
-          </span>
-          {train.type && (
-            <span className="rounded-md border border-white/10 bg-white/[0.04] px-1.5 py-0.5 text-[9.5px] font-semibold uppercase tracking-[0.1em] text-white/50">
-              {train.type}
-            </span>
+    const inner = (
+      <>
+        <View style={styles.rail}>
+          {index > 0 && <View style={[styles.railLineTop, { backgroundColor: topPassed ? 'rgba(255,255,255,0.4)' : 'rgba(255,255,255,0.1)' }]} />}
+          {!isLast && <View style={[styles.railLineBottom, { backgroundColor: bottomPassed ? 'rgba(255,255,255,0.4)' : 'rgba(255,255,255,0.1)' }]} />}
+          {isHere ? (
+            <View style={[styles.railDotHere, { backgroundColor: meta.color, shadowColor: meta.color }]} />
+          ) : isNext ? (
+            <View style={[styles.railDotNext, { borderColor: meta.color }]} />
+          ) : isPassed ? (
+            <View style={styles.railDotPassed} />
+          ) : (
+            <View style={styles.railDot} />
           )}
-          <span className="ml-auto flex items-center gap-1">
-            {live && (
-              <button
-                type="button"
-                onClick={onToggleFollow}
-                aria-pressed={follow}
-                title={follow ? 'Camera is following this train — click to stop' : 'Follow this train with the map camera'}
-                className={`flex h-8 items-center gap-1.5 rounded-lg border px-2 text-[11px] font-semibold transition ${
-                  follow
-                    ? 'border-fuchsia-400/45 bg-fuchsia-400/15 text-fuchsia-100 shadow-[0_0_18px_-6px_rgba(232,121,249,0.8)]'
-                    : 'border-white/10 bg-white/[0.04] text-white/55 hover:bg-white/[0.08] hover:text-white'
-                }`}
-              >
-                <Compass className={`h-3.5 w-3.5 ${follow ? 'animate-[spin_9s_linear_infinite]' : ''}`} />
-                {follow ? 'Following' : 'Follow'}
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close train details"
-              className="grid h-8 w-8 place-items-center rounded-lg text-white/45 transition hover:bg-white/10 hover:text-white"
+        </View>
+
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            <Text
+              style={[
+                styles.stopName,
+                isHere || isNext ? { color: '#fff', fontFamily: F.bodySemi } : isPassed ? { color: C.textDim } : null,
+              ]}
+              numberOfLines={1}
             >
-              <X className="h-4 w-4" />
-            </button>
-          </span>
-        </div>
+              {prettyStation(item.name)}
+            </Text>
+            {isHere && <View style={styles.nowBadge}><Text style={styles.nowBadgeText}>NOW</Text></View>}
+            {isNext && (
+              <View style={[styles.nextBadge, { backgroundColor: `${meta.color}22` }]}>
+                <Text style={[styles.nextBadgeText, { color: meta.color }]}>NEXT</Text>
+              </View>
+            )}
+          </View>
+          <View style={styles.stopMetaRow}>
+            <Text style={styles.stopMeta}>{item.code}</Text>
+            <Text style={styles.stopMetaFaint}>·</Text>
+            <Text style={styles.stopMeta}>{fmtInt(item.distKm)} km</Text>
+            {item.platform ? (
+              <>
+                <Text style={styles.stopMetaFaint}>·</Text>
+                <View style={styles.pfChip}><Text style={styles.pfChipText}>PF {item.platform}</Text></View>
+              </>
+            ) : null}
+          </View>
+        </View>
 
-        <div className="mt-2 flex items-baseline gap-2">
-          <span className="shrink-0 font-mono text-[13px] font-semibold tracking-tight text-fuchsia-200/90">
-            {train.id}
-          </span>
-          <h2 className="min-w-0 font-display text-[20px] font-semibold leading-tight tracking-tight text-white lg:text-[21px]">
-            {headerName}
-          </h2>
-        </div>
+        <View style={{ alignItems: 'flex-end', flexShrink: 0 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+            <Text style={[styles.stopTime, { color: timeColor }]}>{arrInfo.clock}</Text>
+            {depInfo.clock !== arrInfo.clock && (
+              <>
+                <ArrowRight size={9} color={isPassed && !isHere ? 'rgba(255,255,255,0.15)' : C.textFaint} />
+                <Text style={[styles.stopTime, { color: timeColor }]}>{depInfo.clock}</Text>
+              </>
+            )}
+          </View>
+          {(showArrChip || showDepChip || (item.hasHit && item.delayMin > 1)) && (
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 4 }}>
+              {item.hasHit && item.delayMin > 1 && (
+                <View style={styles.delayChip}>
+                  <Text style={styles.delayChipText}>{formatDelayMinutes(item.delayMin)}</Text>
+                </View>
+              )}
+              {showArrChip && (
+                <View style={styles.dayChip}>
+                  <Text style={styles.dayChipText}>{dayChip(arrInfo)}</Text>
+                </View>
+              )}
+              {showDepChip && (
+                <View style={styles.dayChip}>
+                  <Text style={styles.dayChipText}>{dayChip(depInfo)}</Text>
+                </View>
+              )}
+            </View>
+          )}
+        </View>
+      </>
+    );
 
-        {/* Route: clickable source / destination */}
-        <div className="mt-3 flex items-center gap-2 rounded-xl border border-white/[0.07] bg-white/[0.025] px-3 py-2.5">
-          {srcStationButton(headerSrcIdx, headerSrcCode, headerSrcName, 'left')}
-          <div className="flex shrink-0 items-center gap-1 px-1 text-white/25">
-            <span className="h-px w-4 bg-white/15 sm:w-6" />
-            <TrainFront className="h-3.5 w-3.5" style={{ color: meta.color }} />
-            <span className="h-px w-4 bg-white/15 sm:w-6" />
-          </div>
-          {srcStationButton(headerDstIdx, headerDstCode, headerDstName, 'right')}
-        </div>
-      </div>
+    if (item.stationIdx < 0) {
+      return <View style={styles.timelineRow}>{inner}</View>;
+    }
+    return (
+      <Pressable
+        onPress={() => onSelectStation(item.stationIdx)}
+        style={({ pressed }) => [styles.timelineRow, isHere && { backgroundColor: 'rgba(255,255,255,0.045)' }, pressed && { backgroundColor: 'rgba(255,255,255,0.06)' }]}
+      >
+        {inner}
+      </Pressable>
+    );
+  };
 
-      {/* ---------- Live status + stats ---------- */}
-      <div className="shrink-0 space-y-3 px-4 pb-3.5 lg:px-5">
-        {live ? (
-          <div
-            className={`rounded-xl border p-3 ${
-              isNtesLive ? 'border-emerald-400/20 bg-emerald-400/[0.06]' : 'border-amber-300/15 bg-amber-300/[0.04]'
-            }`}
-          >
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-              <span className="relative flex h-2 w-2 shrink-0">
-                <span
-                  className={`absolute inline-flex h-full w-full animate-ping rounded-full opacity-60 ${
-                    isNtesLive ? 'bg-emerald-400' : 'bg-amber-300'
-                  }`}
-                />
-                <span
-                  className={`relative inline-flex h-2 w-2 rounded-full ${isNtesLive ? 'bg-emerald-400' : 'bg-amber-300'}`}
-                />
-              </span>
-              <span
-                className={`text-[9.5px] font-bold uppercase tracking-[0.16em] ${
-                  isNtesLive ? 'text-emerald-300' : 'text-amber-200/85'
-                }`}
+  const detailCardJsx =
+    isNtesLive && (run || runLoading || runError) ? (
+      <View
+        style={{ paddingHorizontal: 16, paddingTop: 10 }}
+        onLayout={(e) => {
+          headerHeightRef.current = e.nativeEvent.layout.height;
+          if (autoScrollRef.current) requestAnimationFrame(scrollToFocus);
+        }}
+      >
+        <View style={styles.detailCard}>
+
+                {run ? (
+                  <View style={{ gap: 4 }}>
+                    {run.lastUpdateText ? (
+                      <Text style={styles.detailUpdate} numberOfLines={2}>
+                        <Text style={styles.detailUpdateLabel}>NTES </Text>
+                        {run.lastUpdateText}
+                      </Text>
+                    ) : null}
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 12, rowGap: 4 }}>
+                      {nextPlatform ? (
+                        <Text style={styles.detailMeta}>
+                          Next platform <Text style={styles.detailMetaStrong}>PF {nextPlatform}</Text>
+                        </Text>
+                      ) : null}
+                      {run.isPtt && <Text style={{ fontFamily: F.body, fontSize: 9.5, color: 'rgba(253,230,138,0.78)' }}>Partial timetable run</Text>}
+                      {run.delayMin != null && run.delayMin > 0 ? (
+                        <Text style={styles.detailMeta}>
+                          NTES delay <Text style={{ fontFamily: F.monoSemi, color: 'rgba(253,230,138,0.92)' }}>{formatDelayMinutes(run.delayMin)}</Text>
+                        </Text>
+                      ) : null}
+                      {run.lastUpdateAbsMin != null ? (
+                        <Text style={styles.detailMeta}>Run data {formatMinutesAgo(Math.max(0, snapshot.nowMin - run.lastUpdateAbsMin))}</Text>
+                      ) : null}
+                    </View>
+                    {run.coachPosition ? (
+                      <View style={{ flexDirection: 'row', gap: 6 }}>
+                        <Text style={styles.detailMeta}>Coach order</Text>
+                        <Text style={styles.coachText} numberOfLines={1}>
+                          {run.coachPosition}
+                        </Text>
+                      </View>
+                    ) : null}
+                  </View>
+                ) : runLoading ? (
+                  <Text style={styles.detailMeta}>Fetching NTES run details (ETAs, platforms, coach order)…</Text>
+                ) : (
+                  <Text style={{ fontFamily: F.body, fontSize: 10, color: 'rgba(253,230,138,0.68)' }}>
+                    NTES run details unavailable{runError ? ` (${runError})` : ''}.
+                  </Text>
+                )}
+        </View>
+      </View>
+    ) : null;
+
+  const headerJsx = (
+    <View>
+      {/* Header */}
+      <View style={styles.header}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+          <View style={[styles.catBadge, { borderColor: `${meta.color}55`, backgroundColor: `${meta.color}18` }]}>
+            <View style={[styles.dot6, { backgroundColor: meta.color }]} />
+            <Text style={[styles.badgeText, { color: meta.color }]}>{meta.label.toUpperCase()}</Text>
+          </View>
+          {train.type ? (
+            <View style={styles.typeBadge}>
+              <Text style={styles.typeBadgeText}>{train.type.toUpperCase()}</Text>
+            </View>
+          ) : null}
+          <View style={{ marginLeft: 'auto', flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+            {live && (
+              <Pressable
+                onPress={onToggleFollow}
+                accessibilityState={{ selected: follow }}
+                style={({ pressed }) => [styles.followBtn, follow && styles.followBtnOn, pressed && { opacity: 0.8 }]}
               >
+                <Compass size={13} color={follow ? '#f5d0fe' : C.textMid} />
+                <Text style={[styles.followText, follow && { color: '#f5d0fe' }]}>{follow ? 'Following' : 'Follow'}</Text>
+              </Pressable>
+            )}
+            <Pressable onPress={onClose} accessibilityLabel="Close train details" style={styles.closeBtn}>
+              <X size={16} color={C.textMid} />
+            </Pressable>
+          </View>
+        </View>
+
+        <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 7, marginTop: 8 }}>
+          <Text style={styles.trainId}>{train.id}</Text>
+          <Text style={styles.trainName} numberOfLines={2}>
+            {headerName}
+          </Text>
+        </View>
+
+        <View style={styles.routeBox}>
+          {renderEndpoint(headerSrcIdx, headerSrcCode, headerSrcName, 'left')}
+          <View style={styles.routeMid}>
+            <View style={styles.routeLine} />
+            <TrainFront size={14} color={meta.color} />
+            <View style={styles.routeLine} />
+          </View>
+          {renderEndpoint(headerDstIdx, headerDstCode, headerDstName, 'right')}
+        </View>
+      </View>
+
+      {/* Live / not-running card */}
+      <View style={{ paddingHorizontal: 16, gap: 10 }}>
+        {live ? (
+          <View style={[styles.liveCard, { borderColor: isNtesLive ? 'rgba(52,211,153,0.22)' : 'rgba(251,191,36,0.18)', backgroundColor: isNtesLive ? 'rgba(52,211,153,0.065)' : 'rgba(251,191,36,0.045)' }]}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+              <View style={[styles.dot7, { backgroundColor: isNtesLive ? C.emerald : C.amber }]} />
+              <Text style={[styles.liveLabel, { color: isNtesLive ? '#6ee7b7' : 'rgba(253,230,138,0.88)' }]}>
                 {isNtesLive
                   ? live.phase === 'moving'
-                    ? 'Running · en route'
-                    : 'Running · halted'
+                    ? 'RUNNING · EN ROUTE'
+                    : 'RUNNING · HALTED'
                   : live.phase === 'moving'
                     ? simulated
-                      ? 'Timetable simulation · en route'
-                      : 'Timetable estimate · en route'
+                      ? 'TIMETABLE SIMULATION · EN ROUTE'
+                      : 'TIMETABLE ESTIMATE · EN ROUTE'
                     : simulated
-                      ? 'Timetable simulation · halted'
-                      : 'Timetable estimate · halted'}
-              </span>
+                      ? 'TIMETABLE SIMULATION · HALTED'
+                      : 'TIMETABLE ESTIMATE · HALTED'}
+              </Text>
               {isNtesLive && (
-                <span className="inline-flex items-center gap-1 rounded border border-emerald-400/25 bg-emerald-400/10 px-1 py-px text-[8px] font-bold uppercase tracking-[0.1em] text-emerald-200">
-                  <Radio className="h-2.5 w-2.5" />
-                  NTES live
-                </span>
+                <View style={styles.ntesBadge}>
+                  <Radio size={9} color="#a7f3d0" />
+                  <Text style={[styles.badgeText, { color: '#a7f3d0' }]}>NTES LIVE</Text>
+                </View>
               )}
               {isGps && (
-                <span className="inline-flex items-center gap-1 rounded border border-sky-400/30 bg-sky-400/10 px-1 py-px text-[8px] font-bold uppercase tracking-[0.1em] text-sky-200">
-                  <Crosshair className="h-2.5 w-2.5" />
-                  GPS · your device
-                </span>
+                <View style={styles.gpsBadge}>
+                  <Crosshair size={9} color="#bae6fd" />
+                  <Text style={[styles.badgeText, { color: '#bae6fd' }]}>GPS · YOUR DEVICE</Text>
+                </View>
               )}
               {isNtesLive && delayMin != null && (
-                <span
-                  className={`rounded border px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-[0.08em] ${
-                    delayMin > 5
-                      ? 'border-amber-300/30 bg-amber-300/10 text-amber-200'
-                      : 'border-emerald-400/25 bg-emerald-400/10 text-emerald-200'
-                  }`}
-                >
-                  {delayMin > 0 ? `${formatDelayMinutes(delayMin)} late` : 'On time'}
-                </span>
+                <View style={[styles.delayBadge, delayMin > 5 ? styles.delayBadgeLate : styles.delayBadgeOn]}>
+                  <Text style={[styles.badgeText, { color: delayMin > 5 ? '#fde68a' : '#a7f3d0' }]}>
+                    {delayMin > 0 ? `${formatDelayMinutes(delayMin)} LATE` : 'ON TIME'}
+                  </Text>
+                </View>
               )}
-              <span className="ml-auto shrink-0 font-mono text-[9.5px] text-white/40">{afterDeparture}</span>
-            </div>
-            <p className="mt-2 text-[12.5px] leading-relaxed text-white/75">
+              <Text style={styles.departedText}>{afterDeparture}</Text>
+            </View>
+
+            <Text style={styles.nextStopLine}>
               {live.phase === 'moving' && nextStopLabel ? (
                 <>
-                  Next stop{' '}
-                  <span className="font-semibold text-white">{nextStopLabel.name}</span>{' '}
-                  <span className="font-mono text-[11px] text-white/45">{nextStopLabel.code}</span> · arrives{' '}
-                  <span className="font-mono text-[11.5px] text-white/85">{nextArrClock} IST</span>{' '}
-                  <span className={`font-medium ${isNtesLive ? 'text-emerald-300' : 'text-amber-200/85'}`}>
+                  Next stop <Text style={styles.boldWhite}>{nextStopLabel.name}</Text>{' '}
+                  <Text style={styles.monoDim}>{nextStopLabel.code}</Text> · arrives{' '}
+                  <Text style={styles.monoWhite}>{nextArrClock} IST</Text>{' '}
+                  <Text style={{ color: isNtesLive ? '#6ee7b7' : 'rgba(253,230,138,0.85)', fontFamily: F.bodyMedium }}>
                     ({formatEta(etaDisplayMin)})
-                  </span>
+                  </Text>
                 </>
               ) : haltStopLabel ? (
                 <>
-                  Standing at{' '}
-                  <span className="font-semibold text-white">{haltStopLabel.name}</span>{' '}
-                  <span className="font-mono text-[11px] text-white/45">{haltStopLabel.code}</span> ·{' '}
-                  {isNtesLive ? 'expected departure' : 'departs'}{' '}
-                  <span className="font-mono text-[11.5px] text-white/85">{haltDepClock} IST</span>{' '}
-                  <span className={`font-medium ${isNtesLive ? 'text-emerald-300' : 'text-amber-200/85'}`}>
+                  Standing at <Text style={styles.boldWhite}>{haltStopLabel.name}</Text>{' '}
+                  <Text style={styles.monoDim}>{haltStopLabel.code}</Text> · {isNtesLive ? 'expected departure' : 'departs'}{' '}
+                  <Text style={styles.monoWhite}>{haltDepClock} IST</Text>{' '}
+                  <Text style={{ color: isNtesLive ? '#6ee7b7' : 'rgba(253,230,138,0.85)', fontFamily: F.bodyMedium }}>
                     {haltRemain > 0.5 ? `(${formatEta(haltRemain)})` : '(any moment)'}
-                  </span>
+                  </Text>
                 </>
               ) : null}
-            </p>
+            </Text>
+
             {live.live && (
-              <div className="mt-2 flex flex-wrap items-center gap-x-1.5 gap-y-1 border-t border-emerald-400/10 pt-2 text-[10px] leading-relaxed text-white/50">
-                <Radio className="h-3 w-3 shrink-0 text-emerald-300/70" />
-                <span>
+              <View style={styles.lastReportRow}>
+                <Radio size={11} color="rgba(110,231,183,0.75)" style={{ marginTop: 2 }} />
+                <Text style={styles.lastReportText}>
                   NTES last report: {live.live.event === 'DR' ? 'departed' : 'arrived at'}{' '}
-                  <span className="font-medium text-white/75">{prettyStation(reportStationName)}</span>{' '}
-                  <span className="font-mono text-white/40">{live.live.eventCode}</span> at{' '}
-                  <span className="font-mono text-white/75">{formatAbsMinClock(live.live.eventAbsMin)} IST</span> ·{' '}
-                  {formatMinutesAgo(live.live.reportAgeMin)}
-                </span>
-              </div>
+                  <Text style={{ color: C.textSoft, fontFamily: F.bodyMedium }}>{prettyStation(reportStationName)}</Text>{' '}
+                  <Text style={{ fontFamily: F.mono, color: C.textDim }}>{live.live.eventCode}</Text> at{' '}
+                  <Text style={{ fontFamily: F.mono, color: C.textSoft }}>
+                    {formatAbsMinClock(live.live.eventAbsMin)} IST
+                  </Text>{' '}
+                  · {formatMinutesAgo(live.live.reportAgeMin)}
+                </Text>
+              </View>
             )}
-            {live.live?.excp && (
-              <div className="mt-1.5 rounded-lg border border-amber-300/20 bg-amber-300/[0.06] px-2 py-1.5 text-[10px] leading-snug text-amber-100/75">
-                NTES note: {live.live.excp}
-              </div>
-            )}
-          </div>
+            {live.live?.excp ? (
+              <View style={styles.excpBox}>
+                <Text style={styles.excpText}>NTES note: {live.live.excp}</Text>
+              </View>
+            ) : null}
+          </View>
         ) : nextRun && nextRunInfo ? (
-          <div className="rounded-xl border border-white/10 bg-white/[0.035] p-3">
-            <div className="flex items-center gap-2">
-              <Moon className="h-3.5 w-3.5 text-amber-200/80" />
-              <span className="text-[9.5px] font-bold uppercase tracking-[0.16em] text-amber-200/85">
-                Not running right now
-              </span>
-            </div>
+          <View style={styles.notRunningCard}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
+              <Moon size={14} color="rgba(253,230,138,0.85)" />
+              <Text style={[styles.liveLabel, { color: 'rgba(253,230,138,0.88)' }]}>NOT RUNNING RIGHT NOW</Text>
+            </View>
             {isLiveSnapshot && (
-              <div className="mt-1.5 text-[10.5px] leading-snug text-white/45">
-                NTES does not report this train as running. The next departure below is from the published
-                timetable dataset.
-              </div>
+              <Text style={styles.notRunningNote}>
+                NTES does not report this train as running. The next departure below is from the published timetable
+                dataset.
+              </Text>
             )}
-            <p className="mt-2 text-[12.5px] leading-relaxed text-white/75">
-              Next scheduled departure{' '}
-              <span className="font-medium text-white">{nextRunInfo.dayLabel.toLowerCase()}</span> at{' '}
-              <span className="font-mono text-[11.5px] text-white/85">{nextRunInfo.clock} IST</span> from{' '}
-              <span className="font-semibold text-white">{prettyStation(origin[1])}</span>{' '}
-              <span className="font-medium text-amber-200/90">({formatEta(nextRun.minutesUntil)})</span>
-            </p>
-          </div>
+            <Text style={styles.nextStopLine}>
+              Next scheduled departure <Text style={styles.boldWhite}>{nextRunInfo.dayLabel.toLowerCase()}</Text> at{' '}
+              <Text style={styles.monoWhite}>{nextRunInfo.clock} IST</Text> from{' '}
+              <Text style={styles.boldWhite}>{prettyStation(origin[1])}</Text>{' '}
+              <Text style={{ color: 'rgba(253,230,138,0.9)', fontFamily: F.bodyMedium }}>
+                ({formatEta(nextRun.minutesUntil)})
+              </Text>
+            </Text>
+          </View>
         ) : isLiveSnapshot ? (
-          <div className="rounded-xl border border-white/10 bg-white/[0.035] p-3">
-            <div className="flex items-center gap-2">
-              <Moon className="h-3.5 w-3.5 text-amber-200/80" />
-              <span className="text-[9.5px] font-bold uppercase tracking-[0.16em] text-amber-200/85">
-                Not running right now
-              </span>
-            </div>
-            <p className="mt-2 text-[11.5px] leading-relaxed text-white/55">
+          <View style={styles.notRunningCard}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
+              <Moon size={14} color="rgba(253,230,138,0.85)" />
+              <Text style={[styles.liveLabel, { color: 'rgba(253,230,138,0.88)' }]}>NOT RUNNING RIGHT NOW</Text>
+            </View>
+            <Text style={styles.notRunningNote}>
               NTES does not report this train as running, and no future timetable departure was found.
-            </p>
-          </div>
+            </Text>
+          </View>
         ) : null}
 
+        {/* Device GPS row */}
         {live && (
-          <div
-            className={`flex items-center gap-2 rounded-xl border px-3 py-2 ${
-              isGps ? 'border-sky-400/25 bg-sky-400/[0.06]' : 'border-white/[0.07] bg-white/[0.025]'
-            }`}
-          >
-            <Crosshair className={`h-4 w-4 shrink-0 ${isGps ? 'text-sky-300' : 'text-white/40'}`} />
-            <div className="min-w-0 flex-1 text-[10px] leading-snug">
-              <div
-                className={`text-[9.5px] font-bold uppercase tracking-[0.12em] ${
-                  isGps ? 'text-sky-200' : 'text-white/60'
-                }`}
-              >
+          <View style={[styles.gpsRow, isGps && { borderColor: 'rgba(56,189,248,0.28)', backgroundColor: 'rgba(56,189,248,0.06)' }]}>
+            <Crosshair size={16} color={isGps ? C.sky : C.textDim} />
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={[styles.gpsRowTitle, isGps && { color: '#bae6fd' }]}>
                 {isGps
-                  ? 'Device GPS active'
+                  ? 'DEVICE GPS ACTIVE'
                   : gpsActive && deviceLocation.status === 'requesting'
-                    ? 'Waiting for device GPS…'
-                    : 'Use device GPS for this train'}
-              </div>
-              <div
-                className={`mt-0.5 ${
-                  gpsActive && deviceLocation.error && !isGps ? 'text-amber-200/70' : 'text-white/45'
-                }`}
+                    ? 'WAITING FOR DEVICE GPS…'
+                    : 'USE DEVICE GPS FOR THIS TRAIN'}
+              </Text>
+              <Text
+                style={[
+                  styles.gpsRowText,
+                  gpsActive && deviceLocation.error && !isGps && { color: 'rgba(253,230,138,0.75)' },
+                ]}
               >
                 {isGps && gpsInfo
                   ? `±${Math.round(gpsInfo.accuracyM)} m · ${
@@ -466,48 +756,38 @@ export function TrainPanel({
                         : `${gpsInfo.offRouteKm.toFixed(1)} km`
                     } from route · only visible on this device`
                   : gpsActive && deviceLocation.status === 'requesting'
-                    ? 'Allow location access in your browser to use this device as the train’s live position.'
+                    ? 'Allow location access in your browser/device to use this device as the train’s live position.'
                     : gpsActive && deviceLocation.error
                       ? deviceLocation.error
-                      : 'Only while travelling on this train. Your location never leaves this browser.'}
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={onToggleGps}
-              title={
-                gpsActive
-                  ? 'Stop using this device’s GPS for this train'
-                  : 'Use this device’s GPS as the actual location of this train'
-              }
-              className={`h-7 shrink-0 rounded-lg border px-2.5 text-[10px] font-semibold transition ${
-                gpsActive
-                  ? 'border-sky-400/35 bg-sky-400/15 text-sky-100 hover:bg-sky-400/25'
-                  : 'border-white/10 bg-white/[0.04] text-white/65 hover:bg-white/[0.08] hover:text-white'
-              }`}
+                      : 'Only while travelling on this train. Your location never leaves this device.'}
+              </Text>
+            </View>
+            <Pressable
+              onPress={onToggleGps}
+              style={({ pressed }) => [
+                styles.gpsToggleBtn,
+                gpsActive && { borderColor: 'rgba(56,189,248,0.38)', backgroundColor: 'rgba(56,189,248,0.15)' },
+                pressed && { opacity: 0.8 },
+              ]}
             >
-              {gpsActive ? 'Stop' : 'Use GPS'}
-            </button>
-          </div>
+              <Text style={[styles.gpsToggleText, gpsActive && { color: '#e0f2fe' }]}>
+                {gpsActive ? 'Stop' : 'Use GPS'}
+              </Text>
+            </Pressable>
+          </View>
         )}
 
+        {/* Stats + detail + progress */}
         {live ? (
           <>
-            <div className="grid grid-cols-3 divide-x divide-white/[0.07] rounded-xl border border-white/[0.07] bg-white/[0.025] py-2.5">
+            <View style={styles.statsRow}>
               <Stat
                 label="Speed"
                 value={Math.round(live.speedKmh).toString()}
                 unit="km/h"
-                sub={
-                  live.phase === 'halted'
-                    ? 'at platform'
-                    : isGps
-                      ? 'device GPS'
-                      : isNtesLive
-                        ? 'avg leg speed'
-                        : 'sched. avg'
-                }
+                sub={live.phase === 'halted' ? 'at platform' : isGps ? 'device GPS' : isNtesLive ? 'avg leg speed' : 'sched. avg'}
               />
+              <View style={styles.statDivider} />
               <Stat
                 label="Next stop in"
                 value={etaShort(etaDisplayMin)}
@@ -519,663 +799,358 @@ export function TrainPanel({
                       : '—'
                 }
               />
-              <Stat
-                label="Covered"
-                value={fmtInt(live.coveredKm)}
-                unit="km"
-                sub={`of ${fmtInt(progressTotalKm)} km`}
-              />
-            </div>
+              <View style={styles.statDivider} />
+              <Stat label="Covered" value={fmtInt(live.coveredKm)} unit="km" sub={`of ${fmtInt(progressTotalKm)} km`} />
+            </View>
 
-            {isNtesLive && (run || runLoading || runError) && (
-              <div className="rounded-xl border border-white/[0.07] bg-white/[0.025] px-3 py-2 text-[10px] leading-relaxed text-white/55">
-                {run ? (
-                  <div className="space-y-1">
-                    {run.lastUpdateText && (
-                      <div className="text-white/70" title={run.lastUpdateText}>
-                        <span className="mr-1 text-[9px] font-semibold uppercase tracking-[0.12em] text-white/35">
-                          NTES
-                        </span>
-                        {lineClamp2(run.lastUpdateText)}
-                      </div>
-                    )}
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-white/45">
-                      {nextPlatform && (
-                        <span>
-                          Next platform{' '}
-                          <b className="font-mono text-[10.5px] text-white/85">PF {nextPlatform}</b>
-                        </span>
-                      )}
-                      {run.isPtt && <span className="text-amber-200/75">Partial timetable run</span>}
-                      {run.delayMin != null && run.delayMin > 0 && (
-                        <span>
-                          NTES delay{' '}
-                          <b className="font-mono text-amber-200/90">{formatDelayMinutes(run.delayMin)}</b>
-                        </span>
-                      )}
-                      {run.lastUpdateAbsMin != null && (
-                        <span className="text-white/35">
-                          Run data {formatMinutesAgo(Math.max(0, snapshot.nowMin - run.lastUpdateAbsMin))}
-                        </span>
-                      )}
-                    </div>
-                    {run.coachPosition && (
-                      <div className="flex gap-1.5">
-                        <span className="shrink-0 text-white/35">Coach order</span>
-                        <span className="truncate font-mono text-[9.5px] text-white/60" title={run.coachPosition}>
-                          {run.coachPosition}
-                        </span>
-                      </div>
-                    )}
-                  </div>
-                ) : runLoading ? (
-                  <div className="flex items-center gap-2 text-white/40">
-                    <span className="h-3 w-3 animate-spin rounded-full border border-white/20 border-t-emerald-300" />
-                    Fetching NTES run details (ETAs, platforms, coach order)…
-                  </div>
-                ) : runError ? (
-                  <div className="text-amber-200/65">NTES run details unavailable ({runError}).</div>
-                ) : null}
-              </div>
-            )}
-
-            <div>
-              <div className="flex items-center justify-between text-[10px] text-white/40">
-                <span>Journey progress</span>
-                <span className="font-mono text-[11px] font-semibold text-white/80">
-                  {Math.round(progressPercent)}%
-                </span>
-              </div>
-              <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-white/[0.07]">
-                <div
-                  className="h-full rounded-full transition-[width] duration-1000 ease-linear"
-                  style={{
-                    width: `${Math.max(1.5, progressPercent)}%`,
-                    background: `linear-gradient(90deg, ${meta.color}99, ${meta.color})`,
-                    boxShadow: `0 0 12px ${meta.color}99`,
-                  }}
+            <View>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 5 }}>
+                <Text style={styles.progressLabel}>Journey progress</Text>
+                <Text style={styles.progressValue}>{Math.round(progressPercent)}%</Text>
+              </View>
+              <View style={styles.progressTrack}>
+                <View
+                  style={[
+                    styles.progressFill,
+                    {
+                      width: `${Math.max(1.5, progressPercent)}%`,
+                      backgroundColor: meta.color,
+                      shadowColor: meta.color,
+                    },
+                  ]}
                 />
-              </div>
-            </div>
+              </View>
+            </View>
           </>
         ) : (
-          <div className="grid grid-cols-3 divide-x divide-white/[0.07] rounded-xl border border-white/[0.07] bg-white/[0.025] py-2.5">
+          <View style={styles.statsRow}>
             <Stat label="Duration" value={formatDuration(train.durationMin)} sub="scheduled journey" />
+            <View style={styles.statDivider} />
             <Stat label="Distance" value={fmtInt(train.totalKm)} unit="km" sub={`${train.stopCount} stops`} />
+            <View style={styles.statDivider} />
             <Stat label="Avg speed" value={Math.round(scheduledAvg).toString()} unit="km/h" sub="incl. halts" />
-          </div>
+          </View>
         )}
-      </div>
+      </View>
 
-      {/* ---------- Scrollable timeline ---------- */}
-      <div
-        ref={scrollRef}
-        className="panel-scroll relative min-h-0 flex-1 overflow-y-auto border-t border-white/[0.07]"
-      >
-        <div className="sticky top-0 z-10 flex items-center justify-between gap-2 border-b border-white/[0.06] bg-[#0b101d]/92 px-4 py-2 backdrop-blur-md lg:px-5">
-          <span className="flex min-w-0 items-center gap-1.5 text-[9px] font-semibold uppercase tracking-[0.18em] text-white/40">
-            {isLiveSnapshot ? (
-              <>
-                <Radio className="h-3 w-3 shrink-0 text-emerald-300/80" />
-                <span className="truncate">
-                  {route?.source === 'radar'
-                    ? `Live · ${route.stops.length} route stops · timetable fallback`
-                    : `NTES live · ${route ? route.stops.length : train.stopCount} stops${
-                        run ? ` · ${run.stops.length} halts` : runLoading ? ' · loading…' : ''
-                      }`}
-                </span>
-              </>
-            ) : (
-              <span className="truncate">Timetable · {train.stopCount} stops</span>
-            )}
-          </span>
-          <span className="shrink-0 text-[9px] uppercase tracking-[0.12em] text-white/30">
-            {isLiveSnapshot ? 'Expected · IST' : 'Arr → Dep · IST'}
-          </span>
-        </div>
-
-        {live && route ? (
-          <LiveRouteTimeline
-            route={route}
-            originDepAbsMin={live.originDepAbsMin}
-            referenceDayIndex={refDay}
-            passedCount={passedCount}
-            nextIdx={nextIdx}
-            haltedIdx={haltedIdx}
-            focusIdx={focusIdx}
-            targetRef={targetRef}
-            runStops={run?.stops ?? null}
-            currentDelayMin={currentDelayMin}
-            onSelectStation={onSelectStation}
-          />
+      <View style={styles.timelineHeader}>
+        {isLiveSnapshot ? (
+          <>
+            <Radio size={11} color="rgba(110,231,183,0.85)" />
+            <Text style={styles.timelineHeaderText} numberOfLines={1}>
+              {route?.source === 'radar'
+                ? `LIVE · ${route.stops.length} ROUTE STOPS · TIMETABLE FALLBACK`
+                : `NTES LIVE · ${route ? route.stops.length : train.stopCount} STOPS${
+                    run ? ` · ${run.stops.length} HALTS` : runLoading ? ' · LOADING…' : ''
+                  }`}
+            </Text>
+          </>
         ) : (
-          <TrainTimeline
-            engine={engine}
-            train={train}
-            depAbs={depAbs}
-            referenceDayIndex={refDay}
-            passedCount={passedCount}
-            nextIdx={nextIdx}
-            haltedIdx={haltedIdx}
-            focusIdx={focusIdx}
-            targetRef={targetRef}
-            onSelectStation={onSelectStation}
-          />
+          <Text style={styles.timelineHeaderText} numberOfLines={1}>
+            TIMETABLE · {train.stopCount} STOPS
+          </Text>
         )}
-
-        <div
-          className={`mx-4 my-4 flex gap-2 rounded-xl border p-2.5 text-[10px] leading-relaxed lg:mx-5 ${
-            isLiveSnapshot
-              ? 'border-emerald-400/15 bg-emerald-400/[0.04] text-emerald-100/60'
-              : 'border-amber-300/15 bg-amber-300/[0.05] text-amber-100/55'
-          }`}
-        >
-          <Info
-            className={`mt-px h-3 w-3 shrink-0 ${isLiveSnapshot ? 'text-emerald-300/70' : 'text-amber-200/60'}`}
-          />
-          <span>
-            {isLiveSnapshot
-              ? `${isGps && gpsInfo ? `Marker position is using this device's GPS fix (±${Math.round(gpsInfo.accuracyM)} m, visible only to you). ` : ''}Verified live status from Indian Railways NTES (CRIS). Positions & speeds are interpolated from the last reported NTES station event along the train's current NTES timetable leg — NTES does not publish GPS. ${
-                  run
-                    ? 'NTES halts show NTES actuals/estimates; other route points show the NTES schedule shifted by the current delay.'
-                    : runLoading
-                      ? 'Loading NTES stop-level times…'
-                      : 'Stop-level NTES times are unavailable right now; showing the current NTES schedule shifted by any reported delay.'
-                }${route?.source === 'radar' ? ' NTES schedule unavailable for this train; using route-verified timetable fallback.' : ''}${runError ? ` Detail refresh failed (${runError}).` : ''}`
-              : simulated
-                ? 'Time-travel simulation: positions, speeds and ETAs are replayed from the published open timetable dataset — not live running status.'
-                : 'Timetable estimate: live NTES data is not available right now. Positions, speeds and ETAs are interpolated from the open timetable dataset — real running may differ.'}
-          </span>
-        </div>
-      </div>
-    </aside>
+        <Text style={styles.timelineIst}>{isLiveSnapshot ? 'EXPECTED · IST' : 'ARR → DEP · IST'}</Text>
+      </View>
+    </View>
   );
-}
 
-function Stat({ label, value, unit, sub }: { label: string; value: string; unit?: string; sub?: string }) {
+  const footerJsx = (
+    <View
+      style={[
+        styles.footNote,
+        isLiveSnapshot
+          ? { borderColor: 'rgba(52,211,153,0.16)', backgroundColor: 'rgba(52,211,153,0.04)' }
+          : { borderColor: 'rgba(251,191,36,0.16)', backgroundColor: 'rgba(251,191,36,0.05)' },
+      ]}
+    >
+      <Info size={12} color={isLiveSnapshot ? 'rgba(110,231,183,0.75)' : 'rgba(253,230,138,0.7)'} style={{ marginTop: 2 }} />
+      <Text style={[styles.footNoteText, { color: isLiveSnapshot ? 'rgba(209,250,229,0.62)' : 'rgba(254,243,199,0.58)' }]}>
+        {isLiveSnapshot
+          ? `${
+              isGps && gpsInfo ? `Marker position is using this device's GPS fix (±${Math.round(gpsInfo.accuracyM)} m, visible only to you). ` : ''
+            }Verified live status from Indian Railways NTES (CRIS). Positions & speeds are interpolated from the last reported NTES station event along the train's current NTES timetable leg — NTES does not publish GPS. ${
+              run
+                ? 'NTES halts show NTES actuals/estimates; other route points show the NTES schedule shifted by the current delay.'
+                : runLoading
+                  ? 'Loading NTES stop-level times…'
+                  : 'Stop-level NTES times are unavailable right now; showing the current NTES schedule shifted by any reported delay.'
+            }${route?.source === 'radar' ? ' NTES schedule unavailable for this train; using route-verified timetable fallback.' : ''}${
+              runError ? ` Detail refresh failed (${runError}).` : ''
+            }`
+          : simulated
+            ? 'Time-travel simulation: positions, speeds and ETAs are replayed from the published open timetable dataset — not live running status.'
+            : 'Timetable estimate: live NTES data is not available right now. Positions, speeds and ETAs are interpolated from the open timetable dataset — real running may differ.'}
+      </Text>
+    </View>
+  );
+
   return (
-    <div className="min-w-0 px-3 first:pl-4 last:pr-4 lg:first:pl-4">
-      <div className="truncate text-[8.5px] font-semibold uppercase tracking-[0.15em] text-white/35">
-        {label}
-      </div>
-      <div className="mt-1.5 flex items-baseline gap-1">
-        <span className="font-mono text-[15px] font-semibold leading-none tracking-tight text-white">
-          {value}
-        </span>
-        {unit && <span className="text-[9px] text-white/40">{unit}</span>}
-      </div>
-      {sub && <div className="mt-1 truncate text-[9px] text-white/35">{sub}</div>}
-    </div>
+    <View
+      style={[
+        styles.panel,
+        desktop ? styles.desktop : [styles.mobile, { paddingBottom: insets.bottom, height: '80%' }],
+      ]}
+    >
+      {!desktop && (
+        <View style={styles.handleWrap}>
+          <View style={styles.handle} />
+        </View>
+      )}
+      <View style={{ flexShrink: 0 }}>{headerJsx}</View>
+      <FlatList
+        ref={listRef}
+        style={{ flex: 1 }}
+        data={timelineRows}
+        keyExtractor={(r) => r.key}
+        renderItem={renderRow}
+        extraData={extraKey}
+        ListHeaderComponent={detailCardJsx ?? undefined}
+        ListFooterComponent={footerJsx}
+        initialNumToRender={28}
+        maxToRenderPerBatch={32}
+        windowSize={9}
+        keyboardShouldPersistTaps="handled"
+        onLayout={(e) => {
+          listHeightRef.current = e.nativeEvent.layout.height;
+        }}
+        onScrollBeginDrag={() => {
+          autoScrollRef.current = false;
+        }}
+        onMomentumScrollBegin={() => {
+          autoScrollRef.current = false;
+        }}
+      />
+    </View>
   );
 }
 
-// ---------- Live route timeline (NTES current schedule + run detail overlay) ----------
-
-interface LiveTimelineProps {
-  route: LiveRoute;
-  originDepAbsMin: number;
-  referenceDayIndex: number;
-  passedCount: number;
-  nextIdx: number;
-  haltedIdx: number | null;
-  focusIdx: number;
-  targetRef: RefObject<HTMLLIElement | null>;
-  runStops: NtesRunStop[] | null;
-  currentDelayMin: number;
-  onSelectStation: (stationIdx: number) => void;
-}
-
-function pickRunStop(list: NtesRunStop[], schedArr: number, schedDep: number): NtesRunStop {
-  if (list.length === 1) return list[0];
-  let best = list[0];
-  let bestDiff = Infinity;
-  for (const s of list) {
-    const ca = s.etaAbs ?? s.staAbs ?? s.etdAbs ?? s.stdAbs ?? 0;
-    const cd = s.etdAbs ?? s.stdAbs ?? s.etaAbs ?? s.staAbs ?? ca;
-    const diff = Math.abs(ca - schedArr) + Math.abs(cd - schedDep);
-    if (diff < bestDiff) {
-      bestDiff = diff;
-      best = s;
-    }
-  }
-  return best;
-}
-
-/**
- * Timeline for a live train rendered from the official NTES current schedule
- * (all WTT stops). NTES run detail overlays actual/expected times, delays and
- * platforms on the halts it reports; other points show the NTES schedule shifted
- * by the train's current delay.
- */
-const LiveRouteTimeline = memo(function LiveRouteTimeline({
-  route,
-  originDepAbsMin,
-  referenceDayIndex,
-  passedCount,
-  nextIdx,
-  haltedIdx,
-  focusIdx,
-  targetRef,
-  runStops,
-  currentDelayMin,
-  onSelectStation,
-}: LiveTimelineProps) {
-  const catColor = route.source === 'ntes' ? '#34d399' : '#fbbf24';
-  const last = route.stops.length - 1;
-  const rows = [];
-  let prevArrDayOffset: number | null = null;
-
-  const runByCode = new Map<string, NtesRunStop[]>();
-  if (runStops) {
-    for (const s of runStops) {
-      const alias = NTES_TO_RADAR_STATION[s.code];
-      for (const code of alias ? [s.code, alias] : [s.code]) {
-        const list = runByCode.get(code);
-        if (list) list.push(s);
-        else runByCode.set(code, [s]);
-      }
-    }
-  }
-
-  // Match NTES run-detail halts to schedule stops, then interpolate the delay for the
-  // minor WTT points between them so the timeline stays realistic and monotonic.
-  const hits: (NtesRunStop | null)[] = new Array(last + 1).fill(null);
-  const hitDelay: number[] = new Array(last + 1).fill(0);
-  for (let i = 0; i <= last; i++) {
-    const stop = route.stops[i];
-    const candidates = runByCode.get(stop.code);
-    if (!candidates || candidates.length === 0) continue;
-    const hit = pickRunStop(candidates, originDepAbsMin + stop.arrOff, originDepAbsMin + stop.depOff);
-    hits[i] = hit;
-    hitDelay[i] =
-      i === 0
-        ? (hit.delayDepMin ?? hit.delayArrMin ?? 0)
-        : i === last
-          ? (hit.delayArrMin ?? hit.delayDepMin ?? 0)
-          : Math.max(hit.delayArrMin ?? 0, hit.delayDepMin ?? 0);
-  }
-  const prevHit = new Int32Array(last + 1).fill(-1);
-  let lastHit = -1;
-  for (let i = 0; i <= last; i++) {
-    if (hits[i]) lastHit = i;
-    prevHit[i] = lastHit;
-  }
-  const nextHit = new Int32Array(last + 1).fill(-1);
-  let upcomingHit = -1;
-  for (let i = last; i >= 0; i--) {
-    if (hits[i]) upcomingHit = i;
-    nextHit[i] = upcomingHit;
-  }
-
-  for (let i = 0; i <= last; i++) {
-    const stop = route.stops[i];
-    const schedArrAbs = originDepAbsMin + stop.arrOff;
-    const schedDepAbs = originDepAbsMin + stop.depOff;
-    const hit = hits[i];
-
-    let shift = currentDelayMin;
-    const p = prevHit[i];
-    const q = nextHit[i];
-    if (p >= 0 && q >= 0) {
-      const frac = q > p ? (i - p) / (q - p) : 0;
-      shift = hitDelay[p] + (hitDelay[q] - hitDelay[p]) * frac;
-    } else if (p >= 0) {
-      shift = hitDelay[p];
-    } else if (q >= 0) {
-      shift = hitDelay[q];
-    }
-
-    let arrAbs = schedArrAbs + shift;
-    let depStopAbs = schedDepAbs + shift;
-    let delayMin = 0;
-    let platform = '';
-    if (hit) {
-      platform = hit.platform || '';
-      if (i === 0) {
-        const t0 = hit.etdAbs ?? hit.stdAbs ?? hit.etaAbs ?? hit.staAbs;
-        const dep = t0 ?? schedDepAbs + (hit.delayDepMin ?? hit.delayArrMin ?? shift);
-        arrAbs = dep;
-        depStopAbs = dep;
-        delayMin = hit.delayDepMin ?? hit.delayArrMin ?? 0;
-      } else if (i === last) {
-        const tl = hit.etaAbs ?? hit.staAbs ?? hit.etdAbs ?? hit.stdAbs;
-        const arr = tl ?? schedArrAbs + (hit.delayArrMin ?? hit.delayDepMin ?? shift);
-        arrAbs = arr;
-        depStopAbs = arr;
-        delayMin = hit.delayArrMin ?? hit.delayDepMin ?? 0;
-      } else {
-        const ta = hit.etaAbs ?? hit.staAbs;
-        const td = hit.etdAbs ?? hit.stdAbs;
-        const da = hit.delayArrMin ?? hit.delayDepMin ?? shift;
-        const dd = hit.delayDepMin ?? hit.delayArrMin ?? shift;
-        // NTES returns **UA** for many upcoming ETAs; fall back to schedule + NTES delay.
-        arrAbs = ta ?? schedArrAbs + da;
-        depStopAbs = td ?? schedDepAbs + dd;
-        delayMin = Math.max(hit.delayArrMin ?? 0, hit.delayDepMin ?? 0);
-      }
-    }
-
-    const arrInfo = describeAbsMin(arrAbs, referenceDayIndex);
-    const depInfo = describeAbsMin(depStopAbs, referenceDayIndex);
-    const isHere = haltedIdx === i;
-    const isNext = nextIdx === i && !isHere;
-    const isPassed = i < passedCount;
-    const isLast = i === last;
-
-    const arrChip = i === 0 || arrInfo.dayOffset !== prevArrDayOffset ? dayChip(arrInfo) : null;
-    const depChip = depInfo.dayOffset !== arrInfo.dayOffset ? dayChip(depInfo) : null;
-    prevArrDayOffset = arrInfo.dayOffset;
-
-    const timeMain = isHere || isNext ? 'text-white' : isPassed ? 'text-white/30' : 'text-white/65';
-    const topRailPassed = i > 0 && i <= passedCount;
-    const bottomRailPassed = !isLast && i < passedCount;
-    const stationIdx = stop.stationIdx;
-
-    const inner = (
-      <>
-        <span className="relative flex w-3 shrink-0 justify-center self-stretch">
-          {i > 0 && (
-            <span
-              className={`absolute left-1/2 top-0 h-[calc(50%-5px)] w-px -translate-x-1/2 ${
-                topRailPassed ? 'bg-white/40' : 'bg-white/10'
-              }`}
-            />
-          )}
-          {!isLast && (
-            <span
-              className={`absolute bottom-0 left-1/2 h-[calc(50%-5px)] w-px -translate-x-1/2 ${
-                bottomRailPassed ? 'bg-white/40' : 'bg-white/10'
-              }`}
-            />
-          )}
-          <span className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2">
-            {isHere ? (
-              <span
-                className="block h-3 w-3 rounded-full border-2 border-[#0a0f1c]"
-                style={{ background: catColor, boxShadow: `0 0 12px ${catColor}` }}
-              />
-            ) : isNext ? (
-              <span
-                className="block h-3 w-3 rounded-full border-2 bg-[#0a0f1c]"
-                style={{ borderColor: catColor, boxShadow: `0 0 10px ${catColor}80` }}
-              />
-            ) : isPassed ? (
-              <span className="block h-1.5 w-1.5 rounded-full bg-white/40" />
-            ) : (
-              <span className="block h-1.5 w-1.5 rounded-full border border-white/30 bg-[#0a0f1c]" />
-            )}
-          </span>
-        </span>
-
-        <span className="min-w-0 flex-1">
-          <span className="flex items-center gap-1.5">
-            <span
-              className={`truncate text-[12.5px] leading-tight ${
-                isHere || isNext
-                  ? 'font-semibold text-white'
-                  : isPassed
-                    ? 'text-white/40'
-                    : 'font-medium text-white/80'
-              }`}
-            >
-              {prettyStation(stop.name)}
-            </span>
-            {isHere && (
-              <span className="shrink-0 rounded bg-emerald-400/15 px-1 py-px text-[8px] font-bold uppercase tracking-[0.1em] text-emerald-300">
-                Now
-              </span>
-            )}
-            {isNext && (
-              <span
-                className="shrink-0 rounded px-1 py-px text-[8px] font-bold uppercase tracking-[0.1em]"
-                style={{ background: `${catColor}1f`, color: catColor }}
-              >
-                Next
-              </span>
-            )}
-          </span>
-          <span className="mt-0.5 flex items-center gap-1.5 font-mono text-[9.5px] text-white/35">
-            <span>{stop.code}</span>
-            <span className="text-white/15">·</span>
-            <span>{fmtInt(stop.distKm)} km</span>
-            {platform && (
-              <>
-                <span className="text-white/15">·</span>
-                <span className="rounded border border-white/10 bg-white/[0.04] px-1 py-px text-[8px] font-semibold uppercase tracking-wider text-white/50">
-                  PF {platform}
-                </span>
-              </>
-            )}
-          </span>
-        </span>
-
-        <span className="shrink-0 text-right">
-          <span className="flex items-center justify-end gap-1 font-mono text-[11.5px] tabular-nums">
-            <span className={timeMain}>{arrInfo.clock}</span>
-            {depInfo.clock !== arrInfo.clock && (
-              <>
-                <ArrowRight
-                  className={`h-2.5 w-2.5 ${isPassed && !isHere ? 'text-white/15' : 'text-white/25'}`}
-                />
-                <span className={timeMain}>{depInfo.clock}</span>
-              </>
-            )}
-          </span>
-          {(arrChip || depChip || (hit && delayMin > 1)) && (
-            <span className="mt-1 flex items-center justify-end gap-1">
-              {hit && delayMin > 1 && (
-                <span className="rounded border border-amber-300/25 bg-amber-300/10 px-1 py-px font-mono text-[8px] font-semibold text-amber-200/90">
-                  {formatDelayMinutes(delayMin)}
-                </span>
-              )}
-              {arrChip && (
-                <span className="rounded border border-white/10 bg-white/[0.04] px-1 py-px text-[8px] font-semibold uppercase tracking-wider text-white/45">
-                  {arrChip}
-                </span>
-              )}
-              {depChip && depChip !== arrChip && (
-                <span className="rounded border border-white/10 bg-white/[0.04] px-1 py-px text-[8px] font-semibold uppercase tracking-wider text-white/45">
-                  {depChip}
-                </span>
-              )}
-            </span>
-          )}
-        </span>
-      </>
-    );
-
-    const rowClass = `group flex w-full items-center gap-3 rounded-lg px-4 py-2 text-left transition lg:px-5 ${
-      isHere ? 'bg-white/[0.045]' : 'hover:bg-white/[0.04]'
-    }`;
-
-    rows.push(
-      <li key={`${stop.code}-${i}`} ref={i === focusIdx ? targetRef : undefined}>
-        {stationIdx >= 0 ? (
-          <button
-            type="button"
-            onClick={() => onSelectStation(stationIdx)}
-            title={`Open station board for ${prettyStation(stop.name)} (${stop.code})`}
-            className={rowClass}
-          >
-            {inner}
-          </button>
-        ) : (
-          <div title={`${prettyStation(stop.name)} (${stop.code}) — no station coordinates in the dataset`} className={rowClass}>
-            {inner}
-          </div>
-        )}
-      </li>,
-    );
-  }
-
-  return <ul className="py-1.5">{rows}</ul>;
-});
-
-// ---------- Timetable timeline (offline / simulation / fallback) ----------
-
-interface TimelineProps {
-  engine: RadarEngine;
-  train: TrainRuntime;
-  depAbs: number;
-  referenceDayIndex: number;
-  passedCount: number;
-  nextIdx: number;
-  haltedIdx: number | null;
-  focusIdx: number;
-  targetRef: RefObject<HTMLLIElement | null>;
-  onSelectStation: (stationIdx: number) => void;
-}
-
-/**
- * Memoised so the (up to ~600-row) stop list does not re-render on every 1-second tick —
- * only when the live stop index crosses a station.
- */
-const TrainTimeline = memo(function TrainTimeline({
-  engine,
-  train,
-  depAbs,
-  referenceDayIndex,
-  passedCount,
-  nextIdx,
-  haltedIdx,
-  focusIdx,
-  targetRef,
-  onSelectStation,
-}: TimelineProps) {
-  const catColor = train.catColor;
-  const last = train.stopCount - 1;
-  const rows = [];
-
-  for (let i = 0; i <= last; i++) {
-    const stationIdx = train.stationIds[i];
-    const st = engine.stations[stationIdx];
-    const arrAbs = depAbs + train.arr[i];
-    const depStopAbs = depAbs + train.dep[i];
-    const arrInfo = describeAbsMin(arrAbs, referenceDayIndex);
-    const depInfo = describeAbsMin(depStopAbs, referenceDayIndex);
-    const isHere = haltedIdx === i;
-    const isNext = nextIdx >= 0 && nextIdx === i && !isHere;
-    const isPassed = i < passedCount;
-    const isLast = i === last;
-
-    // Show a day chip only at the first stop and wherever the calendar day changes.
-    const prevDayOffset = i === 0 ? null : Math.floor((depAbs + train.arr[i - 1]) / 1440) - referenceDayIndex;
-    const arrChip = i === 0 || arrInfo.dayOffset !== prevDayOffset ? dayChip(arrInfo) : null;
-    const depChip = depInfo.dayOffset !== arrInfo.dayOffset ? dayChip(depInfo) : null;
-
-    const timeMain = isHere || isNext ? 'text-white' : isPassed ? 'text-white/30' : 'text-white/65';
-    const topRailPassed = i > 0 && i <= passedCount;
-    const bottomRailPassed = !isLast && i < passedCount;
-
-    rows.push(
-      <li key={`${stationIdx}-${i}`} ref={i === focusIdx ? targetRef : undefined}>
-        <button
-          type="button"
-          onClick={() => onSelectStation(stationIdx)}
-          title={`Open station board for ${prettyStation(st[1])} (${st[0]})`}
-          className={`group flex w-full items-center gap-3 rounded-lg px-4 py-2 text-left transition lg:px-5 ${
-            isHere ? 'bg-white/[0.045]' : 'hover:bg-white/[0.04]'
-          }`}
-        >
-          <span className="relative flex w-3 shrink-0 justify-center self-stretch">
-            {i > 0 && (
-              <span
-                className={`absolute left-1/2 top-0 h-[calc(50%-5px)] w-px -translate-x-1/2 ${
-                  topRailPassed ? 'bg-white/40' : 'bg-white/10'
-                }`}
-              />
-            )}
-            {!isLast && (
-              <span
-                className={`absolute bottom-0 left-1/2 h-[calc(50%-5px)] w-px -translate-x-1/2 ${
-                  bottomRailPassed ? 'bg-white/40' : 'bg-white/10'
-                }`}
-              />
-            )}
-            <span className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2">
-              {isHere ? (
-                <span
-                  className="block h-3 w-3 rounded-full border-2 border-[#0a0f1c]"
-                  style={{ background: catColor, boxShadow: `0 0 12px ${catColor}` }}
-                />
-              ) : isNext ? (
-                <span
-                  className="block h-3 w-3 rounded-full border-2 bg-[#0a0f1c]"
-                  style={{ borderColor: catColor, boxShadow: `0 0 10px ${catColor}80` }}
-                />
-              ) : isPassed ? (
-                <span className="block h-1.5 w-1.5 rounded-full bg-white/40" />
-              ) : (
-                <span className="block h-1.5 w-1.5 rounded-full border border-white/30 bg-[#0a0f1c]" />
-              )}
-            </span>
-          </span>
-
-          <span className="min-w-0 flex-1">
-            <span className="flex items-center gap-1.5">
-              <span
-                className={`truncate text-[12.5px] leading-tight ${
-                  isHere || isNext
-                    ? 'font-semibold text-white'
-                    : isPassed
-                      ? 'text-white/40'
-                      : 'font-medium text-white/80'
-                }`}
-              >
-                {prettyStation(st[1])}
-              </span>
-              {isHere && (
-                <span className="shrink-0 rounded bg-emerald-400/15 px-1 py-px text-[8px] font-bold uppercase tracking-[0.1em] text-emerald-300">
-                  Now
-                </span>
-              )}
-              {isNext && (
-                <span
-                  className="shrink-0 rounded px-1 py-px text-[8px] font-bold uppercase tracking-[0.1em]"
-                  style={{ background: `${catColor}1f`, color: catColor }}
-                >
-                  Next
-                </span>
-              )}
-            </span>
-            <span className="mt-0.5 flex items-center gap-1.5 font-mono text-[9.5px] text-white/35">
-              <span>{st[0]}</span>
-              <span className="text-white/15">·</span>
-              <span>{fmtInt(train.cumKm[i])} km</span>
-            </span>
-          </span>
-
-          <span className="shrink-0 text-right">
-            <span className="flex items-center justify-end gap-1 font-mono text-[11.5px] tabular-nums">
-              <span className={timeMain}>{arrInfo.clock}</span>
-              {depInfo.clock !== arrInfo.clock && (
-                <>
-                  <ArrowRight
-                    className={`h-2.5 w-2.5 ${isPassed && !isHere ? 'text-white/15' : 'text-white/25'}`}
-                  />
-                  <span className={timeMain}>{depInfo.clock}</span>
-                </>
-              )}
-            </span>
-            {(arrChip || depChip) && (
-              <span className="mt-1 flex items-center justify-end gap-1">
-                {arrChip && (
-                  <span className="rounded border border-white/10 bg-white/[0.04] px-1 py-px text-[8px] font-semibold uppercase tracking-wider text-white/45">
-                    {arrChip}
-                  </span>
-                )}
-                {depChip && depChip !== arrChip && (
-                  <span className="rounded border border-white/10 bg-white/[0.04] px-1 py-px text-[8px] font-semibold uppercase tracking-wider text-white/45">
-                    {depChip}
-                  </span>
-                )}
-              </span>
-            )}
-          </span>
-        </button>
-      </li>,
-    );
-  }
-
-  return <ul className="py-1.5">{rows}</ul>;
+const styles = StyleSheet.create({
+  panel: {
+    position: 'absolute',
+    zIndex: 40,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: C.border,
+    backgroundColor: C.panel,
+    overflow: 'hidden',
+    ...glassShadow,
+  },
+  desktop: { right: 16, top: 86, bottom: 12, width: 406 },
+  mobile: {
+    left: 0,
+    right: 0,
+    bottom: 0,
+    borderBottomLeftRadius: 0,
+    borderBottomRightRadius: 0,
+    borderTopLeftRadius: 26,
+    borderTopRightRadius: 26,
+  },
+  handleWrap: { alignItems: 'center', paddingTop: 8, paddingBottom: 2 },
+  handle: { width: 40, height: 4, borderRadius: 2, backgroundColor: 'rgba(255,255,255,0.16)' },
+  header: { paddingHorizontal: 16, paddingTop: 4, paddingBottom: 10 },
+  catBadge: { flexDirection: 'row', alignItems: 'center', gap: 4, borderWidth: 1, borderRadius: 6, paddingHorizontal: 6, paddingVertical: 3 },
+  dot6: { width: 6, height: 6, borderRadius: 3 },
+  dot7: { width: 7, height: 7, borderRadius: 4 },
+  badgeText: { fontFamily: F.bodyBold, fontSize: 8.5, letterSpacing: 1, textTransform: 'uppercase' },
+  typeBadge: { borderWidth: 1, borderColor: C.border, backgroundColor: C.panelSoft, borderRadius: 6, paddingHorizontal: 6, paddingVertical: 3 },
+  typeBadgeText: { fontFamily: F.bodySemi, fontSize: 8.5, letterSpacing: 0.9, color: C.textMid },
+  followBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    height: 30,
+    paddingHorizontal: 9,
+    borderRadius: 9,
+    borderWidth: 1,
+    borderColor: C.border,
+    backgroundColor: C.panelSoft,
+    ...hoverPointer,
+  },
+  followBtnOn: {
+    borderColor: 'rgba(232,121,249,0.45)',
+    backgroundColor: 'rgba(232,121,249,0.16)',
+  },
+  followText: { fontFamily: F.bodySemi, fontSize: 10.5, color: C.textMid },
+  closeBtn: { width: 30, height: 30, borderRadius: 9, alignItems: 'center', justifyContent: 'center' },
+  trainId: { fontFamily: F.monoSemi, fontSize: 13, color: 'rgba(245,208,254,0.9)' },
+  trainName: { flex: 1, fontFamily: F.displaySemi, fontSize: 20, color: '#fff', lineHeight: 24 },
+  routeBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 9,
+    borderRadius: 13,
+    borderWidth: 1,
+    borderColor: C.borderSoft,
+    backgroundColor: C.card,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+  },
+  endpointCode: { fontFamily: F.monoSemi, fontSize: 12, color: 'rgba(255,255,255,0.86)' },
+  endpointName: { fontFamily: F.body, fontSize: 10.5, color: C.textMid, marginTop: 3 },
+  routeMid: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  routeLine: { width: 16, height: 1, backgroundColor: C.borderStrong },
+  liveCard: { borderRadius: 14, borderWidth: 1, padding: 11 },
+  liveLabel: { fontFamily: F.bodyBold, fontSize: 9, letterSpacing: 1.25 },
+  ntesBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    borderWidth: 1,
+    borderColor: 'rgba(52,211,153,0.28)',
+    backgroundColor: 'rgba(52,211,153,0.1)',
+    borderRadius: 5,
+    paddingHorizontal: 4,
+    paddingVertical: 2,
+  },
+  gpsBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    borderWidth: 1,
+    borderColor: 'rgba(56,189,248,0.32)',
+    backgroundColor: 'rgba(56,189,248,0.1)',
+    borderRadius: 5,
+    paddingHorizontal: 4,
+    paddingVertical: 2,
+  },
+  delayBadge: { borderWidth: 1, borderRadius: 5, paddingHorizontal: 5, paddingVertical: 2 },
+  delayBadgeLate: { borderColor: 'rgba(251,191,36,0.32)', backgroundColor: 'rgba(251,191,36,0.1)' },
+  delayBadgeOn: { borderColor: 'rgba(52,211,153,0.28)', backgroundColor: 'rgba(52,211,153,0.1)' },
+  departedText: { marginLeft: 'auto', fontFamily: F.mono, fontSize: 9, color: C.textDim },
+  nextStopLine: { fontFamily: F.body, fontSize: 12.5, lineHeight: 19, color: C.textSoft, marginTop: 8 },
+  boldWhite: { fontFamily: F.bodySemi, color: '#fff' },
+  monoWhite: { fontFamily: F.monoSemi, fontSize: 11.5, color: 'rgba(255,255,255,0.88)' },
+  monoDim: { fontFamily: F.mono, fontSize: 10.5, color: C.textMid },
+  lastReportRow: {
+    flexDirection: 'row',
+    gap: 6,
+    marginTop: 9,
+    paddingTop: 8,
+    borderTopWidth: 1,
+    borderTopColor: 'rgba(52,211,153,0.12)',
+  },
+  lastReportText: { flex: 1, fontFamily: F.body, fontSize: 10, lineHeight: 15, color: C.textMid },
+  excpBox: {
+    marginTop: 7,
+    borderRadius: 9,
+    borderWidth: 1,
+    borderColor: 'rgba(251,191,36,0.22)',
+    backgroundColor: 'rgba(251,191,36,0.06)',
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+  },
+  excpText: { fontFamily: F.body, fontSize: 9.5, lineHeight: 13.5, color: 'rgba(254,243,199,0.78)' },
+  notRunningCard: {
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: C.border,
+    backgroundColor: C.card,
+    padding: 11,
+  },
+  notRunningNote: { fontFamily: F.body, fontSize: 10.5, lineHeight: 15.5, color: C.textMid, marginTop: 6 },
+  gpsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    borderRadius: 13,
+    borderWidth: 1,
+    borderColor: C.borderSoft,
+    backgroundColor: C.card,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+  },
+  gpsRowTitle: { fontFamily: F.bodyBold, fontSize: 9, letterSpacing: 1.1, color: C.textMid },
+  gpsRowText: { fontFamily: F.body, fontSize: 9.5, lineHeight: 14, color: C.textMid, marginTop: 2 },
+  gpsToggleBtn: {
+    height: 29,
+    paddingHorizontal: 10,
+    borderRadius: 9,
+    borderWidth: 1,
+    borderColor: C.border,
+    backgroundColor: C.panelSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  gpsToggleText: { fontFamily: F.bodySemi, fontSize: 10, color: C.textMid },
+  statsRow: {
+    flexDirection: 'row',
+    borderRadius: 13,
+    borderWidth: 1,
+    borderColor: C.borderSoft,
+    backgroundColor: C.card,
+    paddingVertical: 9,
+  },
+  stat: { flex: 1, paddingHorizontal: 11, minWidth: 0 },
+  statDivider: { width: 1, backgroundColor: C.borderSoft },
+  statLabel: { fontFamily: F.bodySemi, fontSize: 7.5, letterSpacing: 1.2, color: C.textDim },
+  statValue: { fontFamily: F.monoSemi, fontSize: 15, color: '#fff' },
+  statUnit: { fontFamily: F.body, fontSize: 8.5, color: C.textDim },
+  statSub: { fontFamily: F.body, fontSize: 8.5, color: C.textDim, marginTop: 3 },
+  detailCard: { borderRadius: 13, borderWidth: 1, borderColor: C.borderSoft, backgroundColor: C.card, paddingHorizontal: 11, paddingVertical: 8 },
+  detailUpdate: { fontFamily: F.body, fontSize: 9.5, lineHeight: 14.5, color: C.textSoft },
+  detailUpdateLabel: { fontFamily: F.bodyBold, fontSize: 8.5, letterSpacing: 1, color: C.textDim },
+  detailMeta: { fontFamily: F.body, fontSize: 9.5, color: C.textDim },
+  detailMetaStrong: { fontFamily: F.monoSemi, fontSize: 10.5, color: 'rgba(255,255,255,0.88)' },
+  coachText: { flex: 1, fontFamily: F.mono, fontSize: 8.5, color: C.textMid },
+  progressLabel: { fontFamily: F.body, fontSize: 10, color: C.textDim },
+  progressValue: { fontFamily: F.monoSemi, fontSize: 10.5, color: 'rgba(255,255,255,0.82)' },
+  progressTrack: { height: 6, borderRadius: 3, backgroundColor: 'rgba(255,255,255,0.07)', overflow: 'hidden' },
+  progressFill: { height: 6, borderRadius: 3 },
+  timelineHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 12,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderTopWidth: 1,
+    borderBottomWidth: 1,
+    borderColor: C.borderSoft,
+    backgroundColor: 'rgba(11,16,29,0.85)',
+  },
+  timelineHeaderText: { flex: 1, fontFamily: F.bodySemi, fontSize: 8.5, letterSpacing: 1.35, color: C.textDim },
+  timelineIst: { fontFamily: F.bodyMedium, fontSize: 8.5, letterSpacing: 1, color: C.textFaint },
+  timelineRow: {
+    height: 54,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 16,
+    ...hoverPointer,
+  },
+  rail: { width: 14, alignSelf: 'stretch', alignItems: 'center', justifyContent: 'center' },
+  railLineTop: { position: 'absolute', top: 0, height: '48%', width: 1 },
+  railLineBottom: { position: 'absolute', bottom: 0, height: '48%', width: 1 },
+  railDotHere: { width: 12, height: 12, borderRadius: 6, borderWidth: 2, borderColor: '#0a0f1c' },
+  railDotNext: { width: 12, height: 12, borderRadius: 6, borderWidth: 2, backgroundColor: '#0a0f1c' },
+  railDotPassed: { width: 6, height: 6, borderRadius: 3, backgroundColor: 'rgba(255,255,255,0.4)' },
+  railDot: { width: 6, height: 6, borderRadius: 3, borderWidth: 1, borderColor: 'rgba(255,255,255,0.3)', backgroundColor: '#0a0f1c' },
+  stopName: { fontFamily: F.bodyMedium, fontSize: 12.5, color: 'rgba(255,255,255,0.82)', flexShrink: 1 },
+  nowBadge: { backgroundColor: 'rgba(52,211,153,0.16)', borderRadius: 4, paddingHorizontal: 4, paddingVertical: 1 },
+  nowBadgeText: { fontFamily: F.bodyBold, fontSize: 7.5, letterSpacing: 0.8, color: '#6ee7b7' },
+  nextBadge: { borderRadius: 4, paddingHorizontal: 4, paddingVertical: 1 },
+  nextBadgeText: { fontFamily: F.bodyBold, fontSize: 7.5, letterSpacing: 0.8 },
+  stopMetaRow: { flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 3 },
+  stopMeta: { fontFamily: F.mono, fontSize: 9.5, color: C.textDim },
+  stopMetaFaint: { fontFamily: F.body, fontSize: 9.5, color: C.textFaint },
+  pfChip: { borderWidth: 1, borderColor: C.border, backgroundColor: C.panelSoft, borderRadius: 4, paddingHorizontal: 4, paddingVertical: 1 },
+  pfChipText: { fontFamily: F.monoSemi, fontSize: 8, color: C.textMid },
+  stopTime: { fontFamily: F.monoSemi, fontSize: 11.5 },
+  delayChip: { borderWidth: 1, borderColor: 'rgba(251,191,36,0.28)', backgroundColor: 'rgba(251,191,36,0.1)', borderRadius: 4, paddingHorizontal: 4, paddingVertical: 1 },
+  delayChipText: { fontFamily: F.monoSemi, fontSize: 8, color: 'rgba(253,230,138,0.92)' },
+  dayChip: { borderWidth: 1, borderColor: C.border, backgroundColor: C.panelSoft, borderRadius: 4, paddingHorizontal: 4, paddingVertical: 1 },
+  dayChipText: { fontFamily: F.bodySemi, fontSize: 7.5, letterSpacing: 0.6, color: C.textMid, textTransform: 'uppercase' },
+  footNote: {
+    flexDirection: 'row',
+    gap: 7,
+    marginHorizontal: 16,
+    marginTop: 10,
+    marginBottom: 16,
+    borderRadius: 12,
+    borderWidth: 1,
+    padding: 9,
+  },
+  footNoteText: { flex: 1, fontFamily: F.body, fontSize: 9.5, lineHeight: 15 },
 });

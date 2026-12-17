@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { Platform } from 'react-native';
+import * as Location from 'expo-location';
 import { fetchLiveFeed, fetchSchedules, fetchStationBoard, fetchTrainRun } from './api';
 import type {
   DeviceLocationFix,
@@ -7,7 +9,7 @@ import type {
   LiveSchedulesResponse,
   StationBoardResponse,
   TrainRunResponse,
-} from './types';
+} from './core/types';
 
 /** Polls /api/live. Keeps the last good feed on transient errors and marks it stale. */
 export function useLiveFeed(intervalMs = 10_000) {
@@ -17,19 +19,19 @@ export function useLiveFeed(intervalMs = 10_000) {
 
   useEffect(() => {
     let cancelled = false;
-    let timer = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     let ctrl: AbortController | null = null;
 
     const poll = async () => {
       ctrl = new AbortController();
       let timedOut = false;
-      const timeout = window.setTimeout(() => {
+      const timeout = setTimeout(() => {
         timedOut = true;
         ctrl?.abort();
       }, 8000);
       try {
         const data = await fetchLiveFeed(ctrl.signal);
-        window.clearTimeout(timeout);
+        clearTimeout(timeout);
         if (cancelled) return;
         if (!data.ok) {
           setFeed(data);
@@ -40,19 +42,19 @@ export function useLiveFeed(intervalMs = 10_000) {
           setError(null);
         }
       } catch (err) {
-        window.clearTimeout(timeout);
+        clearTimeout(timeout);
         if (cancelled) return;
         if ((err as Error)?.name === 'AbortError' && !timedOut) return;
         setError(timedOut ? 'Live feed timed out' : err instanceof Error ? err.message : 'Live feed request failed');
         setFeed((prev) => (prev && prev.ok ? { ...prev, stale: true } : prev));
       } finally {
-        if (!cancelled) timer = window.setTimeout(() => void poll(), intervalMs);
+        if (!cancelled) timer = setTimeout(() => void poll(), intervalMs);
       }
     };
     void poll();
     return () => {
       cancelled = true;
-      window.clearTimeout(timer);
+      if (timer) clearTimeout(timer);
       ctrl?.abort();
     };
   }, [intervalMs]);
@@ -70,13 +72,12 @@ export function useLiveSchedules(version: number | null | undefined) {
     schedules: LiveSchedulesResponse['schedules'] | null;
     error: string | null;
   }>({ version: null, schedules: null, error: null });
-  // Retry counter lets a failed schedule fetch try again without waiting for version changes.
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     if (version == null || version === state.version) return;
     let cancelled = false;
-    let timer = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const ctrl = new AbortController();
 
     const load = async () => {
@@ -87,7 +88,7 @@ export function useLiveSchedules(version: number | null | undefined) {
           setState({ version: res.version ?? version, schedules: res.schedules, error: null });
         } else {
           setState((prev) => ({ ...prev, error: res.error || 'NTES schedules unavailable' }));
-          timer = window.setTimeout(() => setAttempt((a) => a + 1), 5000);
+          timer = setTimeout(() => setAttempt((a) => a + 1), 5000);
         }
       } catch (err) {
         if (cancelled || (err as Error)?.name === 'AbortError') return;
@@ -95,13 +96,13 @@ export function useLiveSchedules(version: number | null | undefined) {
           ...prev,
           error: err instanceof Error ? err.message : 'NTES schedules unavailable',
         }));
-        timer = window.setTimeout(() => setAttempt((a) => a + 1), 5000);
+        timer = setTimeout(() => setAttempt((a) => a + 1), 5000);
       }
     };
     void load();
     return () => {
       cancelled = true;
-      window.clearTimeout(timer);
+      if (timer) clearTimeout(timer);
       ctrl.abort();
     };
     // attempt is an intentional retry trigger; state.version is checked above.
@@ -130,7 +131,7 @@ export function useTrainRun(
       return;
     }
     let cancelled = false;
-    let timer = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     let ctrl: AbortController | null = null;
     setLoading(true);
 
@@ -148,14 +149,14 @@ export function useTrainRun(
       } finally {
         if (!cancelled) {
           setLoading(false);
-          timer = window.setTimeout(() => void load(), intervalMs);
+          timer = setTimeout(() => void load(), intervalMs);
         }
       }
     };
     void load();
     return () => {
       cancelled = true;
-      window.clearTimeout(timer);
+      if (timer) clearTimeout(timer);
       ctrl?.abort();
     };
   }, [trainNo, startDate, enabled, intervalMs]);
@@ -183,7 +184,7 @@ export function useStationBoard(
       return;
     }
     let cancelled = false;
-    let timer = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     let ctrl: AbortController | null = null;
     setLoading(true);
 
@@ -206,14 +207,14 @@ export function useStationBoard(
       } finally {
         if (!cancelled) {
           setLoading(false);
-          timer = window.setTimeout(() => void load(), nextMs);
+          timer = setTimeout(() => void load(), nextMs);
         }
       }
     };
     void load();
     return () => {
       cancelled = true;
-      window.clearTimeout(timer);
+      if (timer) clearTimeout(timer);
       ctrl?.abort();
     };
   }, [code, name, hours, enabled, intervalMs]);
@@ -221,91 +222,141 @@ export function useStationBoard(
   return { data, loading, error };
 }
 
-function geoErrorMessage(err: GeolocationPositionError): { status: DeviceLocationStatus; message: string } {
-  if (err.code === 1) {
-    return {
-      status: 'denied',
-      message: 'Location permission was denied. Allow location access in your browser settings to share device GPS.',
-    };
-  }
-  if (err.code === 2) {
-    return { status: 'error', message: 'Device location is unavailable right now.' };
-  }
-  if (err.code === 3) {
-    return { status: 'error', message: 'Timed out while waiting for a device location fix.' };
-  }
-  return { status: 'error', message: err.message || 'Could not read device location.' };
-}
-
 /**
- * Opt-in browser geolocation (user's own device). Nothing is uploaded to any server;
- * fix updates stay in React state for this session only.
+ * Opt-in device location via expo-location (works on iOS, Android and web).
+ * Nothing is uploaded; fixes stay in memory for this session only.
  */
 export function useDeviceLocation() {
   const [status, setStatus] = useState<DeviceLocationStatus>('idle');
   const [fix, setFix] = useState<DeviceLocationFix | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const watchId = useRef<number | null>(null);
-  const statusRef = useRef<DeviceLocationStatus>('idle');
-  statusRef.current = status;
-  const supported = typeof navigator !== 'undefined' && 'geolocation' in navigator;
+  const subRef = useRef<Location.LocationSubscription | null>(null);
+  const webWatchRef = useRef<number | null>(null);
+  const activeRef = useRef(false);
+  const supported =
+    Platform.OS !== 'web' || (typeof navigator !== 'undefined' && 'geolocation' in navigator);
+
+  const applyCoords = useCallback(
+    (c: {
+      latitude: number;
+      longitude: number;
+      accuracy?: number | null;
+      heading?: number | null;
+      speed?: number | null;
+    }, timestamp: number) => {
+      if (!activeRef.current) return;
+      const heading =
+        typeof c.heading === 'number' && Number.isFinite(c.heading) && c.heading >= 0 ? c.heading : null;
+      const speed =
+        typeof c.speed === 'number' && Number.isFinite(c.speed) && c.speed >= 0 ? c.speed : null;
+      setFix({
+        lat: c.latitude,
+        lon: c.longitude,
+        accuracyM:
+          typeof c.accuracy === 'number' && Number.isFinite(c.accuracy) ? Math.max(0, c.accuracy) : 0,
+        heading,
+        speedMps: speed,
+        timestamp: timestamp || Date.now(),
+      });
+      setStatus('active');
+      setError(null);
+    },
+    [],
+  );
 
   const stop = useCallback(() => {
-    if (watchId.current != null && supported) navigator.geolocation.clearWatch(watchId.current);
-    watchId.current = null;
+    activeRef.current = false;
+    subRef.current?.remove();
+    subRef.current = null;
+    if (webWatchRef.current != null && Platform.OS === 'web' && typeof navigator !== 'undefined') {
+      navigator.geolocation.clearWatch(webWatchRef.current);
+    }
+    webWatchRef.current = null;
     setStatus('idle');
     setFix(null);
     setError(null);
-  }, [supported]);
+  }, []);
 
   const start = useCallback(() => {
     if (!supported) {
       setStatus('error');
-      setError('Geolocation is not supported by this browser. Device location requires HTTPS or localhost.');
+      setError('Geolocation is not supported here. Device location requires HTTPS (or localhost) on web.');
       return;
     }
-    if (watchId.current != null) {
-      if (statusRef.current !== 'error') return;
-      navigator.geolocation.clearWatch(watchId.current);
-      watchId.current = null;
-    }
+    if (activeRef.current) return;
+    activeRef.current = true;
     setStatus('requesting');
     setError(null);
-    watchId.current = navigator.geolocation.watchPosition(
-      (pos) => {
-        const c = pos.coords;
-        const heading = typeof c.heading === 'number' && Number.isFinite(c.heading) ? c.heading : null;
-        const speed = typeof c.speed === 'number' && Number.isFinite(c.speed) ? c.speed : null;
-        setFix({
-          lat: c.latitude,
-          lon: c.longitude,
-          accuracyM: Number.isFinite(c.accuracy) ? Math.max(0, c.accuracy) : 0,
-          heading,
-          speedMps: speed,
-          timestamp: pos.timestamp || Date.now(),
-        });
-        setStatus('active');
-        setError(null);
-      },
-      (err) => {
-        const info = geoErrorMessage(err);
-        setError(info.message);
-        setStatus(info.status);
-        if (info.status === 'denied' && watchId.current != null) {
-          navigator.geolocation.clearWatch(watchId.current);
-          watchId.current = null;
+
+    // On web we talk to the browser Geolocation API directly (it does not require the
+    // Permissions API, unlike expo-location's web permission helper).
+    if (Platform.OS === 'web') {
+      webWatchRef.current = navigator.geolocation.watchPosition(
+        (pos) => applyCoords(pos.coords, pos.timestamp),
+        (err) => {
+          if (!activeRef.current) return;
+          activeRef.current = false;
+          if (webWatchRef.current != null) navigator.geolocation.clearWatch(webWatchRef.current);
+          webWatchRef.current = null;
+          setStatus(err.code === 1 ? 'denied' : 'error');
+          setError(
+            err.code === 1
+              ? 'Location permission was denied. Allow location access in your browser settings to share device GPS.'
+              : err.code === 3
+                ? 'Timed out while waiting for a device location fix.'
+                : 'Device location is unavailable right now.',
+          );
+        },
+        { enableHighAccuracy: true, maximumAge: 3000, timeout: 20000 },
+      );
+      return;
+    }
+
+    void (async () => {
+      try {
+        const perm = await Location.requestForegroundPermissionsAsync();
+        if (!activeRef.current) return;
+        if (perm.status !== 'granted') {
+          activeRef.current = false;
+          setStatus('denied');
+          setError(
+            'Location permission was denied. Allow location access in your device/browser settings to share device GPS.',
+          );
+          return;
         }
-      },
-      { enableHighAccuracy: true, maximumAge: 3000, timeout: 20000 },
-    );
-  }, [supported]);
+        const sub = await Location.watchPositionAsync(
+          {
+            accuracy: Location.Accuracy.High,
+            timeInterval: 3000,
+            distanceInterval: 2,
+          },
+          (loc) => applyCoords(loc.coords, loc.timestamp || Date.now()),
+        );
+        if (!activeRef.current) {
+          sub.remove();
+          return;
+        }
+        subRef.current = sub;
+      } catch (err) {
+        if (!activeRef.current) return;
+        activeRef.current = false;
+        setStatus('error');
+        setError(err instanceof Error ? err.message : 'Could not read device location.');
+      }
+    })();
+  }, [supported, applyCoords]);
 
   useEffect(
     () => () => {
-      if (watchId.current != null && supported) navigator.geolocation.clearWatch(watchId.current);
-      watchId.current = null;
+      activeRef.current = false;
+      subRef.current?.remove();
+      subRef.current = null;
+      if (webWatchRef.current != null && Platform.OS === 'web' && typeof navigator !== 'undefined') {
+        navigator.geolocation.clearWatch(webWatchRef.current);
+      }
+      webWatchRef.current = null;
     },
-    [supported],
+    [],
   );
 
   return { status, fix, error, supported, start, stop };

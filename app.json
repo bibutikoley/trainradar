@@ -1,0 +1,62 @@
+{
+  "expo": {
+    "name": "TrainRadar India",
+    "slug": "trainradar",
+    "scheme": "trainradar",
+    "version": "0.2.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "newArchEnabled": true,
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#05070d"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "in.trainradar.app",
+      "infoPlist": {
+        "NSLocationWhenInUseUsageDescription": "TrainRadar uses your device location to show nearby trains and stations and, optionally, your train's live position. Your location stays on this device."
+      }
+    },
+    "android": {
+      "package": "in.trainradar.app",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#05070d"
+      },
+      "permissions": ["ACCESS_COARSE_LOCATION", "ACCESS_FINE_LOCATION"],
+      "predictiveBackGestureEnabled": false
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "single",
+      "favicon": "./assets/favicon.png",
+      "name": "TrainRadar India",
+      "shortName": "TrainRadar",
+      "themeColor": "#05070d",
+      "backgroundColor": "#05070d"
+    },
+    "plugins": [
+      "expo-router",
+      "expo-font",
+      "expo-asset",
+      "@maplibre/maplibre-react-native",
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#05070d",
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 180
+        }
+      ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "TrainRadar uses your device location to show nearby trains and stations and, optionally, your train's live position. Your location stays on this device."
+        }
+      ]
+    ]
+  }
+}

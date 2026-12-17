@@ -1,10 +1,13 @@
 import { useMemo } from 'react';
-import { Crosshair, MapPin, Navigation, TrainFront, X } from 'lucide-react';
-import { CATEGORIES } from '../lib/categories';
-import type { RadarEngine, Snapshot } from '../lib/engine';
-import { formatDelayMinutes, prettyStation } from '../lib/format';
-import { haversineKm } from '../lib/geo';
-import type { DeviceLocationFix, DeviceLocationStatus } from '../lib/types';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Crosshair, MapPin, Navigation, TrainFront, X } from 'lucide-react-native';
+import { CATEGORIES } from '../core/categories';
+import type { RadarEngine, Snapshot } from '../core/engine';
+import { formatDelayMinutes, prettyStation } from '../core/format';
+import { haversineKm } from '../core/geo';
+import type { DeviceLocationFix, DeviceLocationStatus } from '../core/types';
+import { C, F, glassShadow } from '../theme';
 
 interface NearbyPanelProps {
   engine: RadarEngine;
@@ -14,6 +17,7 @@ interface NearbyPanelProps {
   error: string | null;
   supported: boolean;
   gpsTrainId: string | null;
+  desktop: boolean;
   onRetry: () => void;
   onStop: () => void;
   onCenter: () => void;
@@ -22,6 +26,8 @@ interface NearbyPanelProps {
   onSelectStation: (idx: number) => void;
   onStopGps: () => void;
 }
+
+const hoverPointer = Platform.select({ web: { cursor: 'pointer' } as object, default: {} });
 
 function fmtDist(km: number): string {
   if (!Number.isFinite(km)) return '—';
@@ -37,6 +43,7 @@ export function NearbyPanel({
   error,
   supported,
   gpsTrainId,
+  desktop,
   onRetry,
   onStop,
   onCenter,
@@ -45,6 +52,7 @@ export function NearbyPanel({
   onSelectStation,
   onStopGps,
 }: NearbyPanelProps) {
+  const insets = useSafeAreaInsets();
   const fixLat = fix?.lat;
   const fixLon = fix?.lon;
 
@@ -62,10 +70,7 @@ export function NearbyPanel({
   const nearestTrains = useMemo(() => {
     if (fixLat == null || fixLon == null) return [];
     return snapshot.live
-      .map((live) => ({
-        live,
-        km: haversineKm(fixLat, fixLon, live.lat, live.lon),
-      }))
+      .map((live) => ({ live, km: haversineKm(fixLat, fixLon, live.lat, live.lon) }))
       .sort((a, b) => a.km - b.km)
       .slice(0, 5);
   }, [snapshot, fixLat, fixLon]);
@@ -76,225 +81,282 @@ export function NearbyPanel({
     : '';
 
   return (
-    <aside
-      className="glass animate-panel-in pointer-events-auto fixed bottom-20 left-3 z-30 flex max-h-[58vh] w-[310px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-2xl lg:left-[286px]"
-      aria-label="Nearby trains and stations"
+    <View
+      style={[
+        styles.panel,
+        desktop
+          ? { left: 286, bottom: 88, width: 310, maxHeight: '58%' }
+          : { left: 10, right: 10, bottom: insets.bottom + 78, maxHeight: '52%' },
+      ]}
     >
-      <div className="flex shrink-0 items-center gap-2 border-b border-white/[0.07] px-3.5 py-3">
-        <span className="grid h-8 w-8 shrink-0 place-items-center rounded-xl border border-sky-400/25 bg-sky-400/10 text-sky-300">
-          <Crosshair className="h-4 w-4" />
-        </span>
-        <div className="min-w-0 flex-1 leading-tight">
-          <div className="text-[8.5px] font-semibold uppercase tracking-[0.18em] text-white/40">
-            Device location
-          </div>
-          <div className="font-display text-[14px] font-semibold text-white">Near you</div>
-        </div>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Close nearby panel"
-          className="grid h-7 w-7 place-items-center rounded-lg text-white/45 transition hover:bg-white/10 hover:text-white"
-        >
-          <X className="h-3.5 w-3.5" />
-        </button>
-      </div>
+      <View style={styles.header}>
+        <View style={styles.headerIcon}>
+          <Crosshair size={16} color={C.sky} />
+        </View>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text style={styles.eyebrow}>DEVICE LOCATION</Text>
+          <Text style={styles.title}>Near you</Text>
+        </View>
+        <Pressable onPress={onClose} accessibilityLabel="Close nearby panel" style={styles.closeBtn}>
+          <X size={15} color={C.textMid} />
+        </Pressable>
+      </View>
 
-      <div className="panel-scroll min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
+      <ScrollView contentContainerStyle={{ padding: 12, gap: 10 }}>
         {!fix ? (
-          <div className="rounded-xl border border-white/[0.07] bg-white/[0.025] p-3">
+          <View style={styles.box}>
             {status === 'requesting' ? (
               <>
-                <div className="flex items-center gap-2 text-[12px] font-medium text-white/80">
-                  <span className="h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-white/20 border-t-sky-300" />
-                  Waiting for your device location…
-                </div>
-                <p className="mt-1.5 text-[10.5px] leading-relaxed text-white/45">
-                  Allow location access in your browser prompt. Your coordinates stay on this device and are
+                <Text style={styles.boxTitle}>Waiting for your device location…</Text>
+                <Text style={styles.boxText}>
+                  Allow location access in your device/browser prompt. Your coordinates stay on this device and are
                   never uploaded.
-                </p>
-                <button
-                  type="button"
-                  onClick={onStop}
-                  className="mt-2.5 h-7 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 text-[10.5px] text-white/60 transition hover:bg-white/10 hover:text-white"
-                >
-                  Cancel
-                </button>
+                </Text>
+                <Pressable onPress={onStop} style={styles.smallBtn}>
+                  <Text style={styles.smallBtnText}>Cancel</Text>
+                </Pressable>
               </>
             ) : !supported ? (
               <>
-                <div className="text-[12px] font-medium text-white/80">Device location unavailable</div>
-                <p className="mt-1.5 text-[10.5px] leading-relaxed text-white/45">
-                  Your browser does not expose geolocation here. Device location requires HTTPS (or localhost)
-                  and a browser with location support.
-                </p>
+                <Text style={styles.boxTitle}>Device location unavailable</Text>
+                <Text style={styles.boxText}>
+                  Device location requires HTTPS (or localhost) on web and a browser/device with location support.
+                </Text>
               </>
             ) : (
               <>
-                <div className="text-[12px] font-medium text-white/80">
+                <Text style={styles.boxTitle}>
                   {status === 'denied' ? 'Location permission denied' : 'Location sharing is off'}
-                </div>
-                <p className="mt-1.5 text-[10.5px] leading-relaxed text-white/45">
+                </Text>
+                <Text style={styles.boxText}>
                   {error ||
                     'Share this device’s location to see your blue dot on the map, nearby running trains and stations, and optionally use it as the live position of the train you are on.'}
-                </p>
-                <div className="mt-2.5 flex gap-1.5">
-                  <button
-                    type="button"
-                    onClick={onRetry}
-                    className="h-7 flex-1 rounded-lg border border-sky-400/30 bg-sky-400/12 text-[10.5px] font-medium text-sky-100 transition hover:bg-sky-400/20"
-                  >
-                    Try again
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onClose}
-                    className="h-7 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 text-[10.5px] text-white/60 transition hover:bg-white/10 hover:text-white"
-                  >
-                    Close
-                  </button>
-                </div>
+                </Text>
+                <View style={{ flexDirection: 'row', gap: 6, marginTop: 8 }}>
+                  <Pressable onPress={onRetry} style={[styles.smallBtn, styles.tryBtn]}>
+                    <Text style={[styles.smallBtnText, { color: '#e0f2fe' }]}>Try again</Text>
+                  </Pressable>
+                  <Pressable onPress={onClose} style={styles.smallBtn}>
+                    <Text style={styles.smallBtnText}>Close</Text>
+                  </Pressable>
+                </View>
               </>
             )}
-          </div>
+          </View>
         ) : (
           <>
-            <div className="rounded-xl border border-sky-400/20 bg-sky-400/[0.05] p-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="flex items-center gap-1.5 text-[10px] font-semibold text-sky-200">
-                  <span className="h-2 w-2 rounded-full bg-sky-400 shadow-[0_0_10px_#38bdf8]" />
-                  Device location active
-                </span>
-                <span className="font-mono text-[9.5px] text-white/45">±{Math.round(fix.accuracyM)} m</span>
-              </div>
-              <div className="mt-1 font-mono text-[9.5px] text-white/35">
+            <View style={styles.locationBox}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                  <View style={styles.liveDot} />
+                  <Text style={styles.locationTitle}>Device location active</Text>
+                </View>
+                <Text style={styles.accuracy}>±{Math.round(fix.accuracyM)} m</Text>
+              </View>
+              <Text style={styles.coords}>
                 {fix.lat.toFixed(5)}, {fix.lon.toFixed(5)}
-              </div>
-              <div className="mt-2 flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={onCenter}
-                  className="flex h-7 flex-1 items-center justify-center gap-1.5 rounded-lg border border-sky-400/25 bg-sky-400/10 text-[10.5px] font-medium text-sky-100 transition hover:bg-sky-400/20"
-                >
-                  <Navigation className="h-3 w-3" />
-                  Center map
-                </button>
-                <button
-                  type="button"
-                  onClick={onStop}
-                  className="flex h-7 items-center justify-center rounded-lg border border-white/10 bg-white/[0.04] px-2.5 text-[10.5px] text-white/60 transition hover:bg-white/10 hover:text-white"
-                >
-                  Stop
-                </button>
-              </div>
-              <div className="mt-1.5 text-[9px] leading-snug text-white/30">
-                Stays on this device; nothing is uploaded or shared.
-              </div>
-            </div>
+              </Text>
+              <View style={{ flexDirection: 'row', gap: 6, marginTop: 8 }}>
+                <Pressable onPress={onCenter} style={[styles.smallBtn, styles.centerBtn]}>
+                  <Navigation size={12} color="#e0f2fe" />
+                  <Text style={[styles.smallBtnText, { color: '#e0f2fe' }]}>Center map</Text>
+                </Pressable>
+                <Pressable onPress={onStop} style={styles.smallBtn}>
+                  <Text style={styles.smallBtnText}>Stop</Text>
+                </Pressable>
+              </View>
+              <Text style={styles.locNote}>Stays on this device; nothing is uploaded or shared.</Text>
+            </View>
 
             {gpsTrainId && (
-              <div className="flex items-center gap-2 rounded-xl border border-sky-400/25 bg-sky-400/[0.06] px-2.5 py-2">
-                <Crosshair className="h-3.5 w-3.5 shrink-0 text-sky-300" />
-                <div className="min-w-0 flex-1 text-[10px] leading-snug">
-                  <div className="truncate font-medium text-sky-100">Onboard GPS → {gpsLabel}</div>
-                  <div className="text-white/35">Only visible on this device</div>
-                </div>
-                <button
-                  type="button"
-                  onClick={onStopGps}
-                  className="shrink-0 rounded-lg border border-white/10 bg-white/[0.04] px-2 py-1 text-[9.5px] text-white/60 transition hover:bg-white/10 hover:text-white"
-                >
-                  Stop
-                </button>
-              </div>
+              <View style={styles.gpsBox}>
+                <Crosshair size={14} color={C.sky} />
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text style={styles.gpsTitle} numberOfLines={1}>
+                    Onboard GPS → {gpsLabel}
+                  </Text>
+                  <Text style={styles.gpsSub}>Only visible on this device</Text>
+                </View>
+                <Pressable onPress={onStopGps} style={styles.stopGpsBtn}>
+                  <Text style={styles.smallBtnText}>Stop</Text>
+                </Pressable>
+              </View>
             )}
 
-            <div>
-              <div className="flex items-center gap-1.5 px-1 pb-1 text-[9px] font-semibold uppercase tracking-[0.18em] text-white/35">
-                <TrainFront className="h-3 w-3 text-fuchsia-300/70" />
-                Nearest running trains
-              </div>
-              <div className="space-y-0.5">
-                {nearestTrains.length === 0 ? (
-                  <div className="px-2 py-1.5 text-[10.5px] text-white/35">No running trains right now.</div>
-                ) : (
-                  nearestTrains.map(({ live, km }) => {
-                    const meta = CATEGORIES[live.train.cat] ?? CATEGORIES[3];
-                    const delay = live.live?.delayMin;
-                    return (
-                      <button
-                        key={live.train.id}
-                        type="button"
-                        onClick={() => {
-                          onSelectTrain(live.train.id);
-                          onClose();
-                        }}
-                        title={`Track ${live.train.id} ${live.route?.name ?? live.train.name}`}
-                        className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition hover:bg-white/[0.06]"
-                      >
-                        <span
-                          className="h-1.5 w-1.5 shrink-0 rounded-full"
-                          style={{ background: meta.color, boxShadow: `0 0 6px ${meta.color}99` }}
-                        />
-                        <span className="w-[36px] shrink-0 font-mono text-[10.5px] font-semibold text-fuchsia-200/85">
-                          {live.train.id}
-                        </span>
-                        <span className="min-w-0 flex-1 truncate text-[11.5px] font-medium text-white/85">
-                          {live.route?.name ?? live.train.name}
-                        </span>
-                        {live.live?.gps ? (
-                          <span className="shrink-0 rounded border border-sky-400/30 bg-sky-400/10 px-1 py-px text-[7.5px] font-bold uppercase tracking-[0.08em] text-sky-200">
-                            GPS
-                          </span>
-                        ) : delay != null && delay > 5 ? (
-                          <span className="shrink-0 rounded border border-amber-300/25 bg-amber-300/10 px-1 py-px font-mono text-[8px] font-semibold text-amber-200/90">
-                            {formatDelayMinutes(delay)}
-                          </span>
-                        ) : null}
-                        <span className="w-[48px] shrink-0 text-right font-mono text-[9.5px] text-white/45">
-                          {live.live?.gps ? 'your GPS' : fmtDist(km)}
-                        </span>
-                      </button>
-                    );
-                  })
-                )}
-              </div>
-            </div>
+            <View>
+              <View style={styles.sectionHead}>
+                <TrainFront size={12} color="rgba(232,121,249,0.75)" />
+                <Text style={styles.sectionTitle}>NEAREST RUNNING TRAINS</Text>
+              </View>
+              {nearestTrains.length === 0 ? (
+                <Text style={styles.emptyText}>No running trains right now.</Text>
+              ) : (
+                nearestTrains.map(({ live, km }) => {
+                  const meta = CATEGORIES[live.train.cat] ?? CATEGORIES[3];
+                  const delay = live.live?.delayMin;
+                  return (
+                    <Pressable
+                      key={live.train.id}
+                      onPress={() => {
+                        onSelectTrain(live.train.id);
+                        onClose();
+                      }}
+                      style={({ pressed }) => [styles.trainRow, pressed && { backgroundColor: C.panelHover }]}
+                    >
+                      <View style={[styles.rowDot, { backgroundColor: meta.color }]} />
+                      <Text style={styles.rowId}>{live.train.id}</Text>
+                      <Text style={styles.rowName} numberOfLines={1}>
+                        {live.route?.name ?? live.train.name}
+                      </Text>
+                      {live.live?.gps ? (
+                        <View style={styles.gpsPill}>
+                          <Text style={styles.gpsPillText}>GPS</Text>
+                        </View>
+                      ) : delay != null && delay > 5 ? (
+                        <View style={styles.delayPill}>
+                          <Text style={styles.delayPillText}>{formatDelayMinutes(delay)}</Text>
+                        </View>
+                      ) : null}
+                      <Text style={styles.kmText}>{live.live?.gps ? 'your GPS' : fmtDist(km)}</Text>
+                    </Pressable>
+                  );
+                })
+              )}
+            </View>
 
-            <div>
-              <div className="flex items-center gap-1.5 px-1 pb-1 text-[9px] font-semibold uppercase tracking-[0.18em] text-white/35">
-                <MapPin className="h-3 w-3 text-fuchsia-300/70" />
-                Nearest stations
-              </div>
-              <div className="space-y-0.5">
-                {nearestStations.map(({ idx, code, name, km }) => (
-                  <button
-                    key={`${code}-${idx}`}
-                    type="button"
-                    onClick={() => {
-                      onSelectStation(idx);
-                      onClose();
-                    }}
-                    title={`Open ${prettyStation(name)} station board`}
-                    className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition hover:bg-white/[0.06]"
-                  >
-                    <span className="font-mono text-[10px] font-semibold text-white/55">{code}</span>
-                    <span className="min-w-0 flex-1 truncate text-[11.5px] font-medium text-white/85">
-                      {prettyStation(name)}
-                    </span>
-                    <span className="shrink-0 font-mono text-[9.5px] text-white/45">{fmtDist(km)}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
+            <View>
+              <View style={styles.sectionHead}>
+                <MapPin size={12} color="rgba(232,121,249,0.75)" />
+                <Text style={styles.sectionTitle}>NEAREST STATIONS</Text>
+              </View>
+              {nearestStations.map(({ idx, code, name, km }) => (
+                <Pressable
+                  key={`${code}-${idx}`}
+                  onPress={() => {
+                    onSelectStation(idx);
+                    onClose();
+                  }}
+                  style={({ pressed }) => [styles.stationRow, pressed && { backgroundColor: C.panelHover }]}
+                >
+                  <Text style={styles.stationCode}>{code}</Text>
+                  <Text style={styles.rowName} numberOfLines={1}>
+                    {prettyStation(name)}
+                  </Text>
+                  <Text style={styles.kmText}>{fmtDist(km)}</Text>
+                </Pressable>
+              ))}
+            </View>
 
-            <div className="px-1 text-[9px] leading-relaxed text-white/30">
-              Distances are straight-line from your device. Onboard GPS replaces a train’s estimated position
-              only while you are actually travelling on it.
-            </div>
+            <Text style={styles.footnote}>
+              Distances are straight-line from your device. Onboard GPS replaces a train’s estimated position only
+              while you are actually travelling on it.
+            </Text>
           </>
         )}
-      </div>
-    </aside>
+      </ScrollView>
+    </View>
   );
 }
+
+const styles = StyleSheet.create({
+  panel: {
+    position: 'absolute',
+    zIndex: 35,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: C.border,
+    backgroundColor: C.panel,
+    overflow: 'hidden',
+    ...glassShadow,
+  },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 9,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+    borderBottomWidth: 1,
+    borderBottomColor: C.borderSoft,
+  },
+  headerIcon: {
+    width: 32,
+    height: 32,
+    borderRadius: 11,
+    borderWidth: 1,
+    borderColor: 'rgba(56,189,248,0.28)',
+    backgroundColor: 'rgba(56,189,248,0.1)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  eyebrow: { fontFamily: F.bodySemi, fontSize: 8, letterSpacing: 1.5, color: C.textDim },
+  title: { fontFamily: F.displaySemi, fontSize: 14.5, color: '#fff', marginTop: 1 },
+  closeBtn: { width: 28, height: 28, borderRadius: 9, alignItems: 'center', justifyContent: 'center' },
+  box: { borderRadius: 13, borderWidth: 1, borderColor: C.border, backgroundColor: C.card, padding: 12 },
+  boxTitle: { fontFamily: F.bodyMedium, fontSize: 12, color: 'rgba(255,255,255,0.82)' },
+  boxText: { fontFamily: F.body, fontSize: 10.5, lineHeight: 16, color: C.textMid, marginTop: 6 },
+  smallBtn: {
+    height: 30,
+    borderRadius: 9,
+    borderWidth: 1,
+    borderColor: C.border,
+    backgroundColor: C.panelSoft,
+    paddingHorizontal: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexDirection: 'row',
+    gap: 5,
+    marginTop: 8,
+    ...hoverPointer,
+  },
+  tryBtn: { borderColor: 'rgba(56,189,248,0.32)', backgroundColor: 'rgba(56,189,248,0.12)' },
+  smallBtnText: { fontFamily: F.bodyMedium, fontSize: 10.5, color: C.textMid },
+  locationBox: {
+    borderRadius: 13,
+    borderWidth: 1,
+    borderColor: 'rgba(56,189,248,0.22)',
+    backgroundColor: 'rgba(56,189,248,0.055)',
+    padding: 10,
+  },
+  liveDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: C.sky },
+  locationTitle: { fontFamily: F.bodySemi, fontSize: 10.5, color: '#bae6fd' },
+  accuracy: { fontFamily: F.mono, fontSize: 9.5, color: C.textMid },
+  coords: { fontFamily: F.mono, fontSize: 9.5, color: C.textDim, marginTop: 5 },
+  centerBtn: { flex: 1, borderColor: 'rgba(56,189,248,0.28)', backgroundColor: 'rgba(56,189,248,0.1)', marginTop: 0 },
+  locNote: { fontFamily: F.body, fontSize: 9, color: C.textFaint, marginTop: 7 },
+  gpsBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    borderRadius: 13,
+    borderWidth: 1,
+    borderColor: 'rgba(56,189,248,0.28)',
+    backgroundColor: 'rgba(56,189,248,0.06)',
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
+  gpsTitle: { fontFamily: F.bodyMedium, fontSize: 10.5, color: '#e0f2fe' },
+  gpsSub: { fontFamily: F.body, fontSize: 9, color: C.textDim, marginTop: 1 },
+  stopGpsBtn: {
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: C.border,
+    backgroundColor: C.panelSoft,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+  },
+  sectionHead: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 4, paddingBottom: 4 },
+  sectionTitle: { fontFamily: F.bodySemi, fontSize: 8.5, letterSpacing: 1.5, color: C.textDim },
+  emptyText: { fontFamily: F.body, fontSize: 10.5, color: C.textDim, paddingHorizontal: 4, paddingVertical: 5 },
+  trainRow: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 5, paddingVertical: 6, borderRadius: 9, ...hoverPointer },
+  stationRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 5, paddingVertical: 6, borderRadius: 9, ...hoverPointer },
+  rowDot: { width: 6, height: 6, borderRadius: 3 },
+  rowId: { width: 36, fontFamily: F.monoSemi, fontSize: 10.5, color: 'rgba(245,208,254,0.88)' },
+  rowName: { flex: 1, fontFamily: F.bodyMedium, fontSize: 11.5, color: 'rgba(255,255,255,0.88)' },
+  stationCode: { width: 42, fontFamily: F.monoSemi, fontSize: 10, color: C.textMid },
+  kmText: { fontFamily: F.mono, fontSize: 9.5, color: C.textMid, minWidth: 46, textAlign: 'right' },
+  gpsPill: { borderWidth: 1, borderColor: 'rgba(56,189,248,0.3)', backgroundColor: 'rgba(56,189,248,0.1)', borderRadius: 4, paddingHorizontal: 4, paddingVertical: 1 },
+  gpsPillText: { fontFamily: F.bodyBold, fontSize: 7.5, letterSpacing: 0.7, color: '#bae6fd' },
+  delayPill: { borderWidth: 1, borderColor: 'rgba(251,191,36,0.28)', backgroundColor: 'rgba(251,191,36,0.1)', borderRadius: 4, paddingHorizontal: 4, paddingVertical: 1 },
+  delayPillText: { fontFamily: F.monoSemi, fontSize: 8, color: 'rgba(253,230,138,0.92)' },
+  footnote: { fontFamily: F.body, fontSize: 9, lineHeight: 14, color: C.textFaint, paddingHorizontal: 4 },
+});

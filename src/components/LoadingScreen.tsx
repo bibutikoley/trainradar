@@ -1,4 +1,6 @@
-import { RefreshCw } from 'lucide-react';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { RefreshCw } from 'lucide-react-native';
+import { C, F } from '../theme';
 import { BrandMark } from './BrandMark';
 
 interface LoadingScreenProps {
@@ -7,82 +9,99 @@ interface LoadingScreenProps {
   onRetry: () => void;
 }
 
-const BLIPS = [
-  { top: '24%', left: '68%', delay: '0.35s' },
-  { top: '58%', left: '79%', delay: '0.9s' },
-  { top: '72%', left: '30%', delay: '1.5s' },
-  { top: '34%', left: '22%', delay: '2.05s' },
-];
-
 export function LoadingScreen({ stage, error, onRetry }: LoadingScreenProps) {
   return (
-    <div className="fixed inset-0 z-50 grid place-items-center overflow-hidden bg-[#05070d]">
-      <div
-        className="pointer-events-none absolute inset-0 opacity-60"
-        style={{
-          background:
-            'radial-gradient(ellipse 70% 55% at 50% 42%, rgba(168,85,247,0.14), transparent 65%), radial-gradient(ellipse 45% 40% at 70% 80%, rgba(232,121,249,0.08), transparent 70%)',
-        }}
-      />
-
+    <View style={styles.root}>
+      <View style={styles.glow} />
       {error ? (
-        <div className="relative mx-6 w-full max-w-sm rounded-2xl border border-white/10 bg-white/[0.04] p-6 text-center">
-          <BrandMark className="mx-auto h-11 w-11" />
-          <h1 className="mt-4 font-display text-[18px] font-semibold text-white">Radar failed to start</h1>
-          <p className="mt-2 text-[12px] leading-relaxed text-white/50">{error}</p>
-          <button
-            type="button"
-            onClick={onRetry}
-            className="mt-4 inline-flex h-9 items-center gap-2 rounded-xl bg-fuchsia-500 px-4 text-[12px] font-semibold text-white transition hover:bg-fuchsia-400"
+        <View style={styles.errorCard}>
+          <BrandMark size={52} />
+          <Text style={styles.errorTitle}>Radar failed to start</Text>
+          <Text style={styles.errorText}>{error}</Text>
+          <Pressable
+            onPress={onRetry}
+            style={({ pressed }) => [styles.retryBtn, pressed && { opacity: 0.85 }]}
           >
-            <RefreshCw className="h-3.5 w-3.5" />
-            Try again
-          </button>
-        </div>
+            <RefreshCw size={14} color="#fff" />
+            <Text style={styles.retryText}>Try again</Text>
+          </Pressable>
+        </View>
       ) : (
-        <div className="relative flex flex-col items-center">
-          {/* Radar scope */}
-          <div className="relative h-[248px] w-[248px] sm:h-[292px] sm:w-[292px]">
-            <div className="absolute inset-0 rounded-full border border-white/[0.09] bg-[radial-gradient(circle,rgba(168,85,247,0.13),rgba(5,7,13,0)_70%)] shadow-[0_0_90px_-20px_rgba(232,121,249,0.35)]" />
-            <div className="absolute inset-[16%] rounded-full border border-white/[0.07]" />
-            <div className="absolute inset-[33%] rounded-full border border-white/[0.06]" />
-            <div className="absolute left-1/2 top-0 h-full w-px -translate-x-1/2 bg-white/[0.05]" />
-            <div className="absolute left-0 top-1/2 h-px w-full -translate-y-1/2 bg-white/[0.05]" />
-            <div className="radar-sweep" />
-            {BLIPS.map((b, i) => (
-              <span
-                key={i}
-                className="radar-blip"
-                style={{ top: b.top, left: b.left, animationDelay: b.delay }}
-              />
-            ))}
-            <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2">
-              <BrandMark className="h-14 w-14 shadow-[0_0_44px_rgba(232,121,249,0.55)] sm:h-16 sm:w-16" />
-            </div>
-          </div>
-
-          <div className="mt-8 text-center">
-            <div className="font-display text-[15px] font-bold uppercase tracking-[0.32em] text-white">
-              TrainRadar <span className="text-fuchsia-300">India</span>
-            </div>
-            <div className="mt-2 text-[11px] text-white/40">Every train running across the Indian Railways network</div>
-          </div>
-
-          <div className="mt-6 h-1 w-52 overflow-hidden rounded-full bg-white/[0.06]">
-            <div className="shimmer h-full w-full rounded-full" />
-          </div>
-          <div className="mt-3 flex items-center gap-2 font-mono text-[10.5px] text-white/45">
-            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-fuchsia-300" />
-            {stage}
-          </div>
-
-          <div className="absolute -bottom-20 w-[300px] text-center text-[9.5px] leading-relaxed text-white/25 sm:w-[380px]">
-            Timetable data: Indian Railway Data / DataMeet (MIT) · Map © OpenStreetMap contributors
-            <br />
+        <View style={styles.center}>
+          <View style={styles.scope}>
+            <View style={[styles.ring, { width: 190, height: 190, borderRadius: 95 }]} />
+            <View style={[styles.ring, { width: 130, height: 130, borderRadius: 65 }]} />
+            <View style={[styles.ring, { width: 70, height: 70, borderRadius: 35 }]} />
+            <BrandMark size={64} />
+          </View>
+          <Text style={styles.title}>
+            TRAINRADAR <Text style={{ color: C.fuchsia }}>INDIA</Text>
+          </Text>
+          <Text style={styles.subtitle}>Every train running across the Indian Railways network</Text>
+          <ActivityIndicator color={C.fuchsia} style={{ marginTop: 26 }} />
+          <Text style={styles.stage}>{stage}</Text>
+          <Text style={styles.footer}>
+            Timetable data: Indian Railway Data / DataMeet (MIT) · Map © OpenStreetMap contributors{'\n'}
             Not affiliated with Indian Railways · Data may be inaccurate · Use at your own risk
-          </div>
-        </div>
+          </Text>
+        </View>
       )}
-    </div>
+    </View>
   );
 }
+
+const styles = StyleSheet.create({
+  root: { flex: 1, backgroundColor: C.bg, alignItems: 'center', justifyContent: 'center', padding: 24 },
+  glow: {
+    position: 'absolute',
+    width: 420,
+    height: 420,
+    borderRadius: 210,
+    backgroundColor: 'rgba(192, 38, 211, 0.09)',
+  },
+  center: { alignItems: 'center', maxWidth: 380 },
+  scope: {
+    width: 248,
+    height: 248,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 124,
+    backgroundColor: 'rgba(168, 85, 247, 0.05)',
+    marginBottom: 18,
+  },
+  ring: { position: 'absolute', borderWidth: 1, borderColor: 'rgba(255,255,255,0.08)' },
+  title: { fontFamily: F.display, fontSize: 16, letterSpacing: 4, color: '#fff' },
+  subtitle: { fontFamily: F.body, fontSize: 12, color: C.textDim, marginTop: 8, textAlign: 'center' },
+  stage: { fontFamily: F.mono, fontSize: 11, color: C.textMid, marginTop: 12, textAlign: 'center' },
+  footer: {
+    fontFamily: F.body,
+    fontSize: 9.5,
+    lineHeight: 15,
+    color: 'rgba(255,255,255,0.25)',
+    textAlign: 'center',
+    marginTop: 36,
+  },
+  errorCard: {
+    width: '100%',
+    maxWidth: 360,
+    alignItems: 'center',
+    padding: 24,
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: C.border,
+    backgroundColor: C.card,
+  },
+  errorTitle: { fontFamily: F.displaySemi, fontSize: 18, color: '#fff', marginTop: 16 },
+  errorText: { fontFamily: F.body, fontSize: 12, lineHeight: 18, color: C.textMid, marginTop: 8, textAlign: 'center' },
+  retryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 18,
+    paddingHorizontal: 16,
+    height: 38,
+    borderRadius: 12,
+    backgroundColor: C.fuchsiaDeep,
+  },
+  retryText: { fontFamily: F.bodySemi, fontSize: 12.5, color: '#fff' },
+});

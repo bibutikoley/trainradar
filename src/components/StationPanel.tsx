@@ -1,7 +1,9 @@
 import { useMemo } from 'react';
-import { CalendarClock, Info, MapPin, Radio, X } from 'lucide-react';
-import { CATEGORIES } from '../lib/categories';
-import type { RadarEngine, Snapshot } from '../lib/engine';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { CalendarClock, Info, MapPin, Radio, X } from 'lucide-react-native';
+import { CATEGORIES } from '../core/categories';
+import type { RadarEngine, Snapshot } from '../core/engine';
 import {
   DAY_MS,
   describeAbsMin,
@@ -9,20 +11,49 @@ import {
   formatEta,
   formatMinutesAgo,
   prettyStation,
-} from '../lib/format';
-import { useStationBoard } from '../lib/hooks';
-import type { StationBoardLiveEntry } from '../lib/types';
+} from '../core/format';
+import type { StationBoardLiveEntry } from '../core/types';
+import { useStationBoard } from '../hooks';
+import { C, F, glassShadow } from '../theme';
 
 interface StationPanelProps {
   engine: RadarEngine;
   stationIdx: number;
   snapshot: Snapshot;
   simulated: boolean;
+  desktop: boolean;
   onClose: () => void;
   onSelectTrain: (trainId: string) => void;
 }
 
-export function StationPanel({ engine, stationIdx, snapshot, simulated, onClose, onSelectTrain }: StationPanelProps) {
+const hoverPointer = Platform.select({ web: { cursor: 'pointer' } as object, default: {} });
+
+function StatusPill({ state }: { state: 'at' | 'arriving' | 'upcoming' | 'due' | 'cancelled' }) {
+  const map = {
+    at: { label: 'AT PLATFORM', color: '#f5d0fe', border: 'rgba(232,121,249,0.3)', bg: 'rgba(232,121,249,0.12)', dot: C.fuchsia },
+    arriving: { label: 'ARRIVING', color: '#6ee7b7', border: 'rgba(52,211,153,0.25)', bg: 'rgba(52,211,153,0.1)', dot: C.emerald },
+    upcoming: { label: 'UPCOMING', color: C.textMid, border: C.border, bg: C.panelSoft, dot: null },
+    due: { label: 'DUE', color: C.textMid, border: C.border, bg: C.panelSoft, dot: null },
+    cancelled: { label: 'CANCELLED', color: '#fecdd3', border: 'rgba(251,113,133,0.3)', bg: 'rgba(251,113,133,0.1)', dot: C.rose },
+  }[state];
+  return (
+    <View style={[styles.pill, { borderColor: map.border, backgroundColor: map.bg }]}>
+      {map.dot && <View style={[styles.pillDot, { backgroundColor: map.dot }]} />}
+      <Text style={[styles.pillText, { color: map.color }]}>{map.label}</Text>
+    </View>
+  );
+}
+
+export function StationPanel({
+  engine,
+  stationIdx,
+  snapshot,
+  simulated,
+  desktop,
+  onClose,
+  onSelectTrain,
+}: StationPanelProps) {
+  const insets = useSafeAreaInsets();
   const station = engine.stations[stationIdx];
   const refDay = snapshot.dayIndex;
   const isLiveMode = snapshot.mode === 'live';
@@ -43,11 +74,11 @@ export function StationPanel({ engine, stationIdx, snapshot, simulated, onClose,
     () => (todayBoard.length === 0 ? engine.stationBoard(stationIdx, snapshot.nowMs + DAY_MS, 8) : []),
     [engine, stationIdx, snapshot.nowMs, todayBoard.length],
   );
-  const tomorrowMode = todayBoard.length === 0 && tomorrowBoard.length > 0;
-  const entries = todayBoard.length ? todayBoard : tomorrowBoard;
 
   if (!station) return null;
 
+  const tomorrowMode = todayBoard.length === 0 && tomorrowBoard.length > 0;
+  const timetableEntries = todayBoard.length ? todayBoard : tomorrowBoard;
   const liveOk = isLiveMode && liveBoard?.ok === true && Array.isArray(liveBoard.entries);
   const livePending = isLiveMode && !liveOk && (liveLoading || (liveBoard === null && !liveError));
   const nowMin = snapshot.nowMin;
@@ -69,421 +100,412 @@ export function StationPanel({ engine, stationIdx, snapshot, simulated, onClose,
 
   const boardHours = liveBoard?.hours ?? 4;
   const liveUpdatedAgo =
-    liveBoard?.fetchedAt != null
-      ? formatMinutesAgo(Math.max(0, (snapshot.nowMs - liveBoard.fetchedAt) / 60_000))
-      : null;
+    liveBoard?.fetchedAt != null ? formatMinutesAgo(Math.max(0, (snapshot.nowMs - liveBoard.fetchedAt) / 60_000)) : null;
   const boardError = liveError || (liveBoard && !liveBoard.ok ? liveBoard.error : null) || null;
 
   return (
-    <aside
-      className="drawer-shell glass animate-panel-in pointer-events-auto fixed inset-x-0 bottom-0 z-40 flex max-h-[68vh] flex-col overflow-hidden rounded-t-3xl lg:inset-x-auto lg:bottom-3 lg:right-4 lg:top-[80px] lg:max-h-none lg:w-[406px] lg:rounded-2xl"
-      aria-label={`Station ${prettyStation(station[1])} board`}
+    <View
+      style={[
+        styles.panel,
+        desktop ? styles.desktop : [styles.mobile, { paddingBottom: insets.bottom }],
+      ]}
     >
-      <div className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-white/15 lg:hidden" />
+      {!desktop && (
+        <View style={styles.handleWrap}>
+          <View style={styles.handle} />
+        </View>
+      )}
 
-      {/* ---------- Header ---------- */}
-      <div className="shrink-0 px-4 pb-3.5 pt-3 lg:px-5 lg:pt-4">
-        <div className="flex items-center gap-1.5">
-          <span className="flex items-center gap-1.5 rounded-md border border-fuchsia-400/30 bg-fuchsia-400/10 px-1.5 py-0.5 text-[9.5px] font-bold uppercase tracking-[0.14em] text-fuchsia-200">
-            <MapPin className="h-3 w-3" />
-            Station board
-          </span>
+      <View style={styles.header}>
+        <View style={styles.chipRow}>
+          <View style={[styles.chip, { borderColor: 'rgba(232,121,249,0.3)', backgroundColor: 'rgba(232,121,249,0.1)' }]}>
+            <MapPin size={11} color="#f5d0fe" />
+            <Text style={[styles.chipText, { color: '#f5d0fe' }]}>STATION BOARD</Text>
+          </View>
           {isLiveMode ? (
             liveOk ? (
-              <span
-                className="flex items-center gap-1 rounded-md border border-emerald-400/25 bg-emerald-400/10 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-[0.12em] text-emerald-300"
-                title="Live arrivals, expected times, delays and platforms from Indian Railways NTES (CRIS)"
-              >
-                <Radio className="h-2.5 w-2.5" />
-                NTES live
-              </span>
+              <View style={[styles.chip, { borderColor: 'rgba(52,211,153,0.28)', backgroundColor: 'rgba(52,211,153,0.1)' }]}>
+                <Radio size={10} color="#6ee7b7" />
+                <Text style={[styles.chipText, { color: '#6ee7b7' }]}>NTES LIVE</Text>
+              </View>
             ) : livePending ? (
-              <span className="flex items-center gap-1 rounded-md border border-sky-400/25 bg-sky-400/10 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-[0.12em] text-sky-200">
-                Syncing NTES
-              </span>
+              <View style={[styles.chip, { borderColor: 'rgba(56,189,248,0.28)', backgroundColor: 'rgba(56,189,248,0.1)' }]}>
+                <Text style={[styles.chipText, { color: '#bae6fd' }]}>SYNCING NTES</Text>
+              </View>
             ) : (
-              <span className="flex items-center gap-1 rounded-md border border-amber-300/25 bg-amber-300/10 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-[0.12em] text-amber-200">
-                Timetable fallback
-              </span>
+              <View style={[styles.chip, { borderColor: 'rgba(251,191,36,0.25)', backgroundColor: 'rgba(251,191,36,0.1)' }]}>
+                <Text style={[styles.chipText, { color: '#fde68a' }]}>TIMETABLE FALLBACK</Text>
+              </View>
             )
           ) : (
-            <span className="flex items-center gap-1 rounded-md border border-amber-300/25 bg-amber-300/10 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-[0.12em] text-amber-200">
-              {simulated ? 'Timetable sim' : 'Timetable estimate'}
-            </span>
+            <View style={[styles.chip, { borderColor: 'rgba(251,191,36,0.25)', backgroundColor: 'rgba(251,191,36,0.1)' }]}>
+              <Text style={[styles.chipText, { color: '#fde68a' }]}>
+                {simulated ? 'TIMETABLE SIM' : 'TIMETABLE ESTIMATE'}
+              </Text>
+            </View>
           )}
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close station board"
-            className="ml-auto grid h-8 w-8 place-items-center rounded-lg text-white/45 transition hover:bg-white/10 hover:text-white"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
+          <Pressable onPress={onClose} accessibilityLabel="Close station board" style={styles.closeBtn}>
+            <X size={16} color={C.textMid} />
+          </Pressable>
+        </View>
 
-        <div className="mt-2 flex items-baseline gap-2">
-          <span className="shrink-0 rounded-lg border border-white/10 bg-white/[0.05] px-2 py-0.5 font-mono text-[13px] font-semibold tracking-tight text-fuchsia-200/90">
-            {station[0]}
-          </span>
-          <h2 className="min-w-0 font-display text-[21px] font-semibold leading-tight tracking-tight text-white lg:text-[22px]">
+        <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 8, marginTop: 10 }}>
+          <View style={styles.codeChip}>
+            <Text style={styles.codeChipText}>{station[0]}</Text>
+          </View>
+          <Text style={styles.stationName} numberOfLines={1}>
             {prettyStation(station[1])}
-          </h2>
-        </div>
+          </Text>
+        </View>
 
-        <div className="mt-2 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[10.5px] text-white/45">
-          {station[4] && <span>{station[4]}</span>}
-          {station[4] && station[5] && <span className="text-white/20">·</span>}
-          {station[5] && (
-            <span className="rounded border border-white/10 bg-white/[0.04] px-1.5 py-px font-mono text-[9.5px] text-white/55">
-              {station[5]}
-            </span>
-          )}
-          {(station[4] || station[5]) && <span className="text-white/20">·</span>}
-          <span>Indian Railways</span>
-          <span className="ml-auto font-mono text-[10px] text-white/35">
+        <View style={styles.metaRow}>
+          {station[4] ? <Text style={styles.metaText}>{station[4]}</Text> : null}
+          {station[5] ? (
+            <View style={styles.zoneChip}>
+              <Text style={styles.zoneText}>{station[5]}</Text>
+            </View>
+          ) : null}
+          <Text style={styles.metaText}>Indian Railways</Text>
+          <Text style={styles.metaCount}>
             {liveOk
               ? `${liveEntries.length}${liveTotal > liveEntries.length ? ` of ${liveTotal}` : ''} shown`
-              : `${entries.length} listed`}
-          </span>
-        </div>
-      </div>
+              : `${timetableEntries.length} listed`}
+          </Text>
+        </View>
+      </View>
 
-      {/* ---------- Board ---------- */}
-      <div className="panel-scroll relative min-h-0 flex-1 overflow-y-auto border-t border-white/[0.07]">
-        <div className="sticky top-0 z-10 flex items-center justify-between gap-2 border-b border-white/[0.06] bg-[#0b101d]/92 px-4 py-2 backdrop-blur-md lg:px-5">
-          <span className="flex min-w-0 items-center gap-1.5 text-[9px] font-semibold uppercase tracking-[0.18em] text-white/40">
-            {liveOk ? (
-              <>
-                <Radio className="h-3 w-3 shrink-0 text-emerald-300/80" />
-                <span className="truncate">NTES live board · next {boardHours}h</span>
-              </>
-            ) : livePending ? (
-              <>
-                <Radio className="h-3 w-3 shrink-0 animate-pulse text-sky-300/80" />
-                <span className="truncate">Fetching live NTES board…</span>
-              </>
-            ) : (
-              <>
-                <CalendarClock className="h-3 w-3 shrink-0 text-fuchsia-300/70" />
-                <span className="truncate">
-                  {isLiveMode
-                    ? 'Timetable fallback'
-                    : tomorrowMode
-                      ? 'Nothing more today · first trains tomorrow'
-                      : 'Upcoming arrivals & departures'}
-                </span>
-              </>
-            )}
-          </span>
-          <span className="shrink-0 text-[9px] uppercase tracking-[0.12em] text-white/30">IST</span>
-        </div>
+      <View style={styles.listHeader}>
+        {liveOk ? (
+          <>
+            <Radio size={11} color="rgba(110,231,183,0.85)" />
+            <Text style={styles.listHeaderText} numberOfLines={1}>
+              NTES LIVE BOARD · NEXT {boardHours}H
+            </Text>
+          </>
+        ) : livePending ? (
+          <>
+            <Radio size={11} color="rgba(125,211,252,0.85)" />
+            <Text style={styles.listHeaderText} numberOfLines={1}>
+              FETCHING LIVE NTES BOARD…
+            </Text>
+          </>
+        ) : (
+          <>
+            <CalendarClock size={11} color="rgba(232,121,249,0.75)" />
+            <Text style={styles.listHeaderText} numberOfLines={1}>
+              {isLiveMode
+                ? 'TIMETABLE FALLBACK'
+                : tomorrowMode
+                  ? 'NOTHING MORE TODAY · FIRST TRAINS TOMORROW'
+                  : 'UPCOMING ARRIVALS & DEPARTURES'}
+            </Text>
+          </>
+        )}
+        <Text style={styles.istLabel}>IST</Text>
+      </View>
 
+      <ScrollView contentContainerStyle={{ paddingVertical: 6 }}>
         {livePending ? (
-          <div className="px-5 py-10 text-center">
-            <div className="mx-auto h-7 w-7 animate-spin rounded-full border-2 border-white/15 border-t-fuchsia-300" />
-            <div className="mt-3 text-[13px] font-medium text-white/75">Fetching live NTES board…</div>
-            <div className="mt-1 text-[11px] text-white/35">
+          <View style={styles.emptyBox}>
+            <Text style={styles.emptyTitle}>Fetching live NTES board…</Text>
+            <Text style={styles.emptySub}>
               Asking Indian Railways for trains at {prettyStation(station[1])} in the next {boardHours} hours.
-            </div>
-          </div>
+            </Text>
+          </View>
         ) : liveOk ? (
           liveEntries.length === 0 ? (
-            <div className="px-5 py-10 text-center">
-              <div className="mx-auto grid h-10 w-10 place-items-center rounded-full border border-white/10 bg-white/[0.03]">
-                <CalendarClock className="h-4 w-4 text-white/35" />
-              </div>
-              <div className="mt-3 text-[13px] font-medium text-white/75">No upcoming trains reported</div>
-              <div className="mt-1 text-[11px] text-white/35">
+            <View style={styles.emptyBox}>
+              <Text style={styles.emptyTitle}>No upcoming trains reported</Text>
+              <Text style={styles.emptySub}>
                 NTES lists no further arrivals or departures at this station in the next {boardHours} hours.
-              </div>
-            </div>
+              </Text>
+            </View>
           ) : (
-            <ul className="py-1.5">
-              {liveEntries.map((e) => {
-                const radarTrain = engine.byId.get(e.trainNo) ?? null;
-                const meta = radarTrain ? CATEGORIES[radarTrain.cat] ?? CATEGORIES[3] : null;
-                const color = meta?.color ?? '#94a3b8';
-                const mainAbs = e.etaAbs ?? e.etdAbs ?? 0;
-                const mainInfo = describeAbsMin(mainAbs, refDay);
-                const depInfo =
-                  e.etdAbs != null && e.etaAbs != null && Math.round(e.etdAbs) !== Math.round(e.etaAbs)
-                    ? describeAbsMin(e.etdAbs, refDay)
-                    : null;
-                const etaToArr = mainAbs - nowMin;
-                const delayMin = e.isSource
-                  ? e.delayDepMin
-                  : e.isDest
-                    ? e.delayArrMin
-                    : Math.max(e.delayArrMin ?? 0, e.delayDepMin ?? 0);
-                const delay = delayMin ?? 0;
-                const atStation =
-                  !e.cancelled &&
-                  !e.departed &&
-                  (e.arrived ||
-                    (e.etaAbs != null &&
-                      e.etdAbs != null &&
-                      nowMin >= e.etaAbs &&
-                      nowMin < e.etdAbs &&
-                      !e.isSource));
-                const arriving = !e.cancelled && !atStation && etaToArr > 0 && etaToArr <= 15;
-                const due = !e.cancelled && !atStation && etaToArr <= 0;
-                const routeLabel = meta?.label ?? (e.typeDesc || e.trainType || 'Train');
+            liveEntries.map((e) => {
+              const radarTrain = engine.byId.get(e.trainNo) ?? null;
+              const meta = radarTrain ? CATEGORIES[radarTrain.cat] ?? CATEGORIES[3] : null;
+              const color = meta?.color ?? '#94a3b8';
+              const mainAbs = e.etaAbs ?? e.etdAbs ?? 0;
+              const mainInfo = describeAbsMin(mainAbs, refDay);
+              const depInfo =
+                e.etdAbs != null && e.etaAbs != null && Math.round(e.etdAbs) !== Math.round(e.etaAbs)
+                  ? describeAbsMin(e.etdAbs, refDay)
+                  : null;
+              const etaToArr = mainAbs - nowMin;
+              const delayMin = e.isSource
+                ? e.delayDepMin
+                : e.isDest
+                  ? e.delayArrMin
+                  : Math.max(e.delayArrMin ?? 0, e.delayDepMin ?? 0);
+              const delay = delayMin ?? 0;
+              const atStation =
+                !e.cancelled &&
+                !e.departed &&
+                (e.arrived ||
+                  (e.etaAbs != null &&
+                    e.etdAbs != null &&
+                    nowMin >= e.etaAbs &&
+                    nowMin < e.etdAbs &&
+                    !e.isSource));
+              const arriving = !e.cancelled && !atStation && etaToArr > 0 && etaToArr <= 15;
+              const due = !e.cancelled && !atStation && etaToArr <= 0;
+              const routeLabel = meta?.label ?? (e.typeDesc || e.trainType || 'Train');
+              const state = e.cancelled ? 'cancelled' : atStation ? 'at' : arriving ? 'arriving' : due ? 'due' : 'upcoming';
 
-                const inner = (
-                  <>
-                    {/* Time */}
-                    <span className="w-[48px] shrink-0 text-right">
-                      <span
-                        className={`block font-mono text-[12.5px] font-semibold leading-tight tabular-nums ${
-                          e.cancelled ? 'text-white/35 line-through' : 'text-white/90'
-                        }`}
-                      >
-                        {mainInfo.clock}
-                      </span>
-                      {mainInfo.dayOffset !== 0 ? (
-                        <span className="mt-1 inline-block rounded border border-white/10 bg-white/[0.04] px-1 py-px font-mono text-[8px] font-semibold uppercase tracking-wide text-white/50">
-                          {mainInfo.dayOffset === 1
-                            ? 'Tomorrow'
-                            : mainInfo.dayOffset === -1
-                              ? 'Yesterday'
-                              : `+${mainInfo.dayOffset}d`}
-                        </span>
-                      ) : atStation && depInfo ? (
-                        <span className="mt-1 block font-mono text-[8.5px] text-white/40">dep {depInfo.clock}</span>
-                      ) : (
-                        <span
-                          className={`mt-1 block font-mono text-[8.5px] ${
-                            arriving ? 'text-emerald-300/80' : 'text-white/35'
-                          }`}
-                        >
-                          {e.cancelled ? '—' : formatEta(etaToArr)}
-                        </span>
-                      )}
-                    </span>
-
-                    {/* Train */}
-                    <span className="min-w-0 flex-1">
-                      <span className="flex items-center gap-1.5">
-                        <span
-                          className="h-1.5 w-1.5 shrink-0 rounded-full"
-                          style={{ background: color, boxShadow: `0 0 6px ${color}99` }}
-                        />
-                        <span className="shrink-0 font-mono text-[11px] font-semibold text-fuchsia-200/85">
-                          {e.trainNo}
-                        </span>
-                        <span
-                          className={`truncate text-[12.5px] font-medium leading-tight ${
-                            e.cancelled ? 'text-white/45 line-through' : 'text-white/90'
-                          }`}
-                        >
-                          {e.trainName}
-                        </span>
-                      </span>
-                      <span className="mt-1 flex items-center gap-1.5 pl-3 text-[10px] text-white/40">
-                        <span className="font-mono text-white/50">{e.source}</span>
-                        <span className="text-white/20">→</span>
-                        <span className="font-mono text-white/50">{e.dest}</span>
-                        <span className="text-white/15">·</span>
-                        <span className="truncate">{routeLabel}</span>
-                        {e.diverted && (
-                          <>
-                            <span className="text-white/15">·</span>
-                            <span className="text-amber-200/70">diverted</span>
-                          </>
-                        )}
-                        {!radarTrain && (
-                          <>
-                            <span className="text-white/15">·</span>
-                            <span className="text-white/30">NTES only</span>
-                          </>
-                        )}
-                      </span>
-                    </span>
-
-                    {/* Status */}
-                    <span className="shrink-0 text-right">
-                      {e.cancelled ? (
-                        <span className="inline-flex items-center gap-1 rounded-md border border-rose-400/30 bg-rose-400/10 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-[0.1em] text-rose-300">
-                          Cancelled
-                        </span>
-                      ) : atStation ? (
-                        <span className="inline-flex items-center gap-1 rounded-md border border-fuchsia-400/30 bg-fuchsia-400/12 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-[0.1em] text-fuchsia-200">
-                          <span className="h-1 w-1 animate-pulse rounded-full bg-fuchsia-300" />
-                          At platform
-                        </span>
-                      ) : arriving ? (
-                        <span className="inline-flex items-center gap-1 rounded-md border border-emerald-400/25 bg-emerald-400/10 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-[0.1em] text-emerald-300">
-                          <span className="h-1 w-1 rounded-full bg-emerald-400" />
-                          Arriving
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 rounded-md border border-white/10 bg-white/[0.04] px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-[0.1em] text-white/45">
-                          {due ? 'Due' : 'Upcoming'}
-                        </span>
-                      )}
-                      <span className="mt-1 flex items-center justify-end gap-1">
-                        {e.platform && (
-                          <span className="rounded border border-white/10 bg-white/[0.04] px-1 py-px font-mono text-[8.5px] text-white/55">
-                            PF {e.platform}
-                          </span>
-                        )}
-                        {delay > 0 && !e.cancelled && (
-                          <span className="rounded border border-amber-300/25 bg-amber-300/10 px-1 py-px font-mono text-[8.5px] font-semibold text-amber-200/90">
-                            {formatDelayMinutes(delay)}
-                          </span>
-                        )}
-                      </span>
-                    </span>
-                  </>
-                );
-
-                return (
-                  <li key={`${e.trainNo}-${e.startDate}-${e.etaAbs ?? e.etdAbs}`}>
-                    {radarTrain ? (
-                      <button
-                        type="button"
-                        onClick={() => onSelectTrain(e.trainNo)}
-                        title={`Track ${e.trainNo} ${e.trainName}`}
-                        className="group flex w-full items-start gap-3 rounded-xl px-4 py-2.5 text-left transition hover:bg-white/[0.05] lg:px-5"
-                      >
-                        {inner}
-                      </button>
+              const content = (
+                <>
+                  <View style={{ width: 50, alignItems: 'flex-end' }}>
+                    <Text style={[styles.rowTime, e.cancelled && { color: C.textDim, textDecorationLine: 'line-through' }]}>
+                      {mainInfo.clock}
+                    </Text>
+                    {mainInfo.dayOffset !== 0 ? (
+                      <View style={styles.dayChip}>
+                        <Text style={styles.dayChipText}>
+                          {mainInfo.dayOffset === 1 ? 'Tomorrow' : mainInfo.dayOffset === -1 ? 'Yesterday' : `+${mainInfo.dayOffset}d`}
+                        </Text>
+                      </View>
+                    ) : atStation && depInfo ? (
+                      <Text style={styles.rowSub}>dep {depInfo.clock}</Text>
                     ) : (
-                      <div
-                        title="NTES reports this train, but it is not in the timetable dataset — shown read-only."
-                        className="flex w-full items-start gap-3 rounded-xl px-4 py-2.5 text-left opacity-90 lg:px-5"
-                      >
-                        {inner}
-                      </div>
+                      <Text style={[styles.rowSub, arriving && { color: 'rgba(110,231,183,0.85)' }]}>
+                        {e.cancelled ? '—' : formatEta(etaToArr)}
+                      </Text>
                     )}
-                  </li>
-                );
-              })}
-            </ul>
-          )
-        ) : entries.length === 0 ? (
-          <div className="px-5 py-10 text-center">
-            <div className="mx-auto grid h-10 w-10 place-items-center rounded-full border border-white/10 bg-white/[0.03]">
-              <CalendarClock className="h-4 w-4 text-white/35" />
-            </div>
-            <div className="mt-3 text-[13px] font-medium text-white/75">No trains scheduled here</div>
-            <div className="mt-1 text-[11px] text-white/35">
-              There is no timetable service at this station in the loaded data.
-            </div>
-          </div>
-        ) : (
-          <ul className="py-1.5">
-            {entries.map((e) => {
-              const arrInfo = describeAbsMin(e.arrivalAbsMin, refDay);
-              const depInfo = describeAbsMin(e.departureAbsMin, refDay);
-              const etaToArr = e.arrivalAbsMin - snapshot.nowMin;
-              const depRemain = e.departureAbsMin - snapshot.nowMin;
-              const meta = CATEGORIES[e.train.cat] ?? CATEGORIES[3];
-              const srcCode = engine.stations[e.train.sourceStation][0];
-              const dstCode = engine.stations[e.train.destStation][0];
+                  </View>
+
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                      <View style={[styles.rowDot, { backgroundColor: color }]} />
+                      <Text style={styles.rowId}>{e.trainNo}</Text>
+                      <Text
+                        style={[styles.rowName, e.cancelled && { color: C.textDim, textDecorationLine: 'line-through' }]}
+                        numberOfLines={1}
+                      >
+                        {e.trainName}
+                      </Text>
+                    </View>
+                    <View style={styles.rowMeta}>
+                      <Text style={styles.rowMetaMono}>{e.source}</Text>
+                      <Text style={styles.rowMetaFaint}>→</Text>
+                      <Text style={styles.rowMetaMono}>{e.dest}</Text>
+                      <Text style={styles.rowMetaFaint}>·</Text>
+                      <Text style={styles.rowMetaText} numberOfLines={1}>
+                        {routeLabel}
+                        {!radarTrain ? ' · NTES only' : ''}
+                      </Text>
+                    </View>
+                  </View>
+
+                  <View style={{ alignItems: 'flex-end', flexShrink: 0 }}>
+                    <StatusPill state={state} />
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 5 }}>
+                      {e.platform ? (
+                        <View style={styles.smallChip}>
+                          <Text style={styles.smallChipText}>PF {e.platform}</Text>
+                        </View>
+                      ) : null}
+                      {delay > 0 && !e.cancelled ? (
+                        <View style={[styles.smallChip, { borderColor: 'rgba(251,191,36,0.28)', backgroundColor: 'rgba(251,191,36,0.1)' }]}>
+                          <Text style={[styles.smallChipText, { color: 'rgba(253,230,138,0.95)' }]}>
+                            {formatDelayMinutes(delay)}
+                          </Text>
+                        </View>
+                      ) : null}
+                    </View>
+                  </View>
+                </>
+              );
 
               return (
-                <li key={`${e.train.id}-${e.stopIdx}-${e.arrivalAbsMin}`}>
-                  <button
-                    type="button"
-                    onClick={() => onSelectTrain(e.train.id)}
-                    title={`Track ${e.train.id} ${e.train.name}`}
-                    className="group flex w-full items-start gap-3 rounded-xl px-4 py-2.5 text-left transition hover:bg-white/[0.05] lg:px-5"
-                  >
-                    {/* Time */}
-                    <span className="w-[44px] shrink-0 text-right">
-                      <span className="block font-mono text-[12.5px] font-semibold leading-tight tabular-nums text-white/90">
-                        {arrInfo.clock}
-                      </span>
-                      {arrInfo.dayOffset !== 0 ? (
-                        <span className="mt-1 inline-block rounded border border-white/10 bg-white/[0.04] px-1 py-px font-mono text-[8px] font-semibold uppercase tracking-wide text-white/50">
-                          {arrInfo.dayOffset === 1 ? 'Tomorrow' : `+${arrInfo.dayOffset}d`}
-                        </span>
-                      ) : e.state === 'at-station' ? (
-                        <span className="mt-1 block font-mono text-[8.5px] text-white/35">dep {depInfo.clock}</span>
-                      ) : (
-                        <span className="mt-1 block font-mono text-[8.5px] text-white/35">{formatEta(etaToArr)}</span>
-                      )}
-                    </span>
-
-                    {/* Train */}
-                    <span className="min-w-0 flex-1">
-                      <span className="flex items-center gap-1.5">
-                        <span
-                          className="h-1.5 w-1.5 shrink-0 rounded-full"
-                          style={{ background: meta.color, boxShadow: `0 0 6px ${meta.color}99` }}
-                        />
-                        <span className="shrink-0 font-mono text-[11px] font-semibold text-fuchsia-200/85">
-                          {e.train.id}
-                        </span>
-                        <span className="truncate text-[12.5px] font-medium leading-tight text-white/90">
-                          {e.train.name}
-                        </span>
-                      </span>
-                      <span className="mt-1 flex items-center gap-1.5 pl-3 text-[10px] text-white/40">
-                        <span className="font-mono text-white/50">{srcCode}</span>
-                        <span className="text-white/20">→</span>
-                        <span className="font-mono text-white/50">{dstCode}</span>
-                        <span className="text-white/15">·</span>
-                        <span className="truncate">{meta.label}</span>
-                      </span>
-                    </span>
-
-                    {/* Status */}
-                    <span className="shrink-0 text-right">
-                      {e.state === 'arriving' ? (
-                        <span className="inline-flex items-center gap-1 rounded-md border border-emerald-400/25 bg-emerald-400/10 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-[0.1em] text-emerald-300">
-                          <span className="h-1 w-1 rounded-full bg-emerald-400" />
-                          Arriving
-                        </span>
-                      ) : e.state === 'at-station' ? (
-                        <span className="inline-flex items-center gap-1 rounded-md border border-fuchsia-400/30 bg-fuchsia-400/12 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-[0.1em] text-fuchsia-200">
-                          <span className="h-1 w-1 animate-pulse rounded-full bg-fuchsia-300" />
-                          At station
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 rounded-md border border-white/10 bg-white/[0.04] px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-[0.1em] text-white/45">
-                          Upcoming
-                        </span>
-                      )}
-                      {e.state === 'at-station' && depRemain > 0.5 && (
-                        <span className="mt-1 block font-mono text-[8.5px] text-white/35">
-                          departs {formatEta(depRemain)}
-                        </span>
-                      )}
-                    </span>
-                  </button>
-                </li>
+                <Pressable
+                  key={`${e.trainNo}-${e.startDate}-${e.etaAbs ?? e.etdAbs}`}
+                  disabled={!radarTrain}
+                  onPress={() => radarTrain && onSelectTrain(e.trainNo)}
+                  style={({ pressed }) => [styles.row, pressed && radarTrain && { backgroundColor: 'rgba(255,255,255,0.05)' }]}
+                >
+                  {content}
+                </Pressable>
               );
-            })}
-          </ul>
+            })
+          )
+        ) : timetableEntries.length === 0 ? (
+          <View style={styles.emptyBox}>
+            <Text style={styles.emptyTitle}>No trains scheduled here</Text>
+            <Text style={styles.emptySub}>There is no timetable service at this station in the loaded data.</Text>
+          </View>
+        ) : (
+          timetableEntries.map((e) => {
+            const arrInfo = describeAbsMin(e.arrivalAbsMin, refDay);
+            const depInfo = describeAbsMin(e.departureAbsMin, refDay);
+            const etaToArr = e.arrivalAbsMin - snapshot.nowMin;
+            const depRemain = e.departureAbsMin - snapshot.nowMin;
+            const meta = CATEGORIES[e.train.cat] ?? CATEGORIES[3];
+            const srcCode = engine.stations[e.train.sourceStation][0];
+            const dstCode = engine.stations[e.train.destStation][0];
+            return (
+              <Pressable
+                key={`${e.train.id}-${e.stopIdx}-${e.arrivalAbsMin}`}
+                onPress={() => onSelectTrain(e.train.id)}
+                style={({ pressed }) => [styles.row, pressed && { backgroundColor: 'rgba(255,255,255,0.05)' }]}
+              >
+                <View style={{ width: 44, alignItems: 'flex-end' }}>
+                  <Text style={styles.rowTime}>{arrInfo.clock}</Text>
+                  {arrInfo.dayOffset !== 0 ? (
+                    <View style={styles.dayChip}>
+                      <Text style={styles.dayChipText}>
+                        {arrInfo.dayOffset === 1 ? 'Tomorrow' : `+${arrInfo.dayOffset}d`}
+                      </Text>
+                    </View>
+                  ) : e.state === 'at-station' ? (
+                    <Text style={styles.rowSub}>dep {depInfo.clock}</Text>
+                  ) : (
+                    <Text style={styles.rowSub}>{formatEta(etaToArr)}</Text>
+                  )}
+                </View>
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    <View style={[styles.rowDot, { backgroundColor: meta.color }]} />
+                    <Text style={styles.rowId}>{e.train.id}</Text>
+                    <Text style={styles.rowName} numberOfLines={1}>
+                      {e.train.name}
+                    </Text>
+                  </View>
+                  <View style={styles.rowMeta}>
+                    <Text style={styles.rowMetaMono}>{srcCode}</Text>
+                    <Text style={styles.rowMetaFaint}>→</Text>
+                    <Text style={styles.rowMetaMono}>{dstCode}</Text>
+                    <Text style={styles.rowMetaFaint}>·</Text>
+                    <Text style={styles.rowMetaText} numberOfLines={1}>
+                      {meta.label}
+                    </Text>
+                  </View>
+                </View>
+                <View style={{ alignItems: 'flex-end', flexShrink: 0 }}>
+                  <StatusPill state={e.state === 'arriving' ? 'arriving' : e.state === 'at-station' ? 'at' : 'upcoming'} />
+                  {e.state === 'at-station' && depRemain > 0.5 ? (
+                    <Text style={styles.rowSub}>departs {formatEta(depRemain)}</Text>
+                  ) : null}
+                </View>
+              </Pressable>
+            );
+          })
         )}
 
         {liveOk ? (
-          <div className="mx-4 my-4 flex gap-2 rounded-xl border border-emerald-400/15 bg-emerald-400/[0.04] p-2.5 text-[10px] leading-relaxed text-emerald-100/60 lg:mx-5">
-            <Radio className="mt-px h-3 w-3 shrink-0 text-emerald-300/70" />
-            <span>
-              Live board from Indian Railways NTES (CRIS) for the next {boardHours} hours. Expected times are
-              computed from NTES delays; platforms and coach order are NTES values where available.
-              {liveUpdatedAgo ? ` Updated ${liveUpdatedAgo}.` : ''} Trains marked “NTES only” are not in the
-              timetable dataset and are shown read-only.
-            </span>
-          </div>
+          <View style={[styles.note, { borderColor: 'rgba(52,211,153,0.16)', backgroundColor: 'rgba(52,211,153,0.04)' }]}>
+            <Radio size={12} color="rgba(110,231,183,0.75)" style={{ marginTop: 2 }} />
+            <Text style={[styles.noteText, { color: 'rgba(209,250,229,0.62)' }]}>
+              Live board from Indian Railways NTES (CRIS) for the next {boardHours} hours. Expected times are computed
+              from NTES delays; platforms and coach order are NTES values where available.
+              {liveUpdatedAgo ? ` Updated ${liveUpdatedAgo}.` : ''} Trains marked “NTES only” are not in the timetable
+              dataset and are shown read-only.
+            </Text>
+          </View>
         ) : (
-          <div className="mx-4 my-4 flex gap-2 rounded-xl border border-amber-300/15 bg-amber-300/[0.05] p-2.5 text-[10px] leading-relaxed text-amber-100/55 lg:mx-5">
-            <Info className="mt-px h-3 w-3 shrink-0 text-amber-200/60" />
-            <span>
+          <View style={[styles.note, { borderColor: 'rgba(251,191,36,0.16)', backgroundColor: 'rgba(251,191,36,0.05)' }]}>
+            <Info size={12} color="rgba(253,230,138,0.7)" style={{ marginTop: 2 }} />
+            <Text style={[styles.noteText, { color: 'rgba(254,243,199,0.58)' }]}>
               {isLiveMode
                 ? `Live NTES board unavailable${boardError ? ` (${boardError})` : ''}. Showing a timetable estimate for today (IST) — schedules may be stale.`
                 : tomorrowMode
                   ? 'No further scheduled services today (IST). Showing the first trains due tomorrow, estimated from the timetable.'
-                  : `Next ${Math.min(30, entries.length)} scheduled movements for the rest of today (IST), estimated from the timetable.${
+                  : `Next ${Math.min(30, timetableEntries.length)} scheduled movements for the rest of today (IST), estimated from the timetable.${
                       simulated ? ' Time travel is active, so this is a schedule replay.' : ''
                     }`}
-            </span>
-          </div>
+            </Text>
+          </View>
         )}
-      </div>
-    </aside>
+      </ScrollView>
+    </View>
   );
 }
+
+const styles = StyleSheet.create({
+  panel: {
+    position: 'absolute',
+    zIndex: 40,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: C.border,
+    backgroundColor: C.panel,
+    overflow: 'hidden',
+    ...glassShadow,
+  },
+  desktop: { right: 16, top: 86, bottom: 12, width: 406 },
+  mobile: {
+    left: 0,
+    right: 0,
+    bottom: 0,
+    maxHeight: '72%',
+    borderBottomLeftRadius: 0,
+    borderBottomRightRadius: 0,
+    borderTopLeftRadius: 26,
+    borderTopRightRadius: 26,
+  },
+  handleWrap: { alignItems: 'center', paddingTop: 8 },
+  handle: { width: 40, height: 4, borderRadius: 2, backgroundColor: 'rgba(255,255,255,0.16)' },
+  header: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 12 },
+  chipRow: { flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
+  chip: { flexDirection: 'row', alignItems: 'center', gap: 4, borderWidth: 1, borderRadius: 6, paddingHorizontal: 6, paddingVertical: 3 },
+  chipText: { fontFamily: F.bodyBold, fontSize: 8.5, letterSpacing: 1.1 },
+  closeBtn: { marginLeft: 'auto', width: 30, height: 30, borderRadius: 9, alignItems: 'center', justifyContent: 'center' },
+  codeChip: { borderWidth: 1, borderColor: C.border, backgroundColor: C.panelSoft, borderRadius: 8, paddingHorizontal: 8, paddingVertical: 3 },
+  codeChipText: { fontFamily: F.monoSemi, fontSize: 13, color: 'rgba(245,208,254,0.9)' },
+  stationName: { fontFamily: F.displaySemi, fontSize: 21, color: '#fff', flex: 1 },
+  metaRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 7, marginTop: 8 },
+  metaText: { fontFamily: F.body, fontSize: 10.5, color: C.textDim },
+  zoneChip: { borderWidth: 1, borderColor: C.border, backgroundColor: C.panelSoft, borderRadius: 5, paddingHorizontal: 5, paddingVertical: 1 },
+  zoneText: { fontFamily: F.mono, fontSize: 9, color: C.textMid },
+  metaCount: { marginLeft: 'auto', fontFamily: F.mono, fontSize: 10, color: C.textDim },
+  listHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderTopWidth: 1,
+    borderBottomWidth: 1,
+    borderColor: C.borderSoft,
+    backgroundColor: 'rgba(11,16,29,0.85)',
+  },
+  listHeaderText: { flex: 1, fontFamily: F.bodySemi, fontSize: 8.5, letterSpacing: 1.4, color: C.textDim },
+  istLabel: { fontFamily: F.bodyMedium, fontSize: 8.5, letterSpacing: 1, color: C.textFaint },
+  row: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    paddingHorizontal: 16,
+    paddingVertical: 9,
+    ...hoverPointer,
+  },
+  rowTime: { fontFamily: F.monoSemi, fontSize: 12.5, color: 'rgba(255,255,255,0.9)' },
+  rowSub: { fontFamily: F.mono, fontSize: 9, color: C.textDim, marginTop: 3 },
+  dayChip: { borderWidth: 1, borderColor: C.border, backgroundColor: C.panelSoft, borderRadius: 4, paddingHorizontal: 4, paddingVertical: 1, marginTop: 3 },
+  dayChipText: { fontFamily: F.monoSemi, fontSize: 8, color: C.textMid, textTransform: 'uppercase' },
+  rowDot: { width: 6, height: 6, borderRadius: 3 },
+  rowId: { fontFamily: F.monoSemi, fontSize: 11, color: 'rgba(245,208,254,0.9)' },
+  rowName: { flex: 1, fontFamily: F.bodyMedium, fontSize: 12.5, color: 'rgba(255,255,255,0.92)' },
+  rowMeta: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 4, paddingLeft: 12 },
+  rowMetaMono: { fontFamily: F.mono, fontSize: 9.5, color: C.textMid },
+  rowMetaFaint: { fontFamily: F.body, fontSize: 9.5, color: C.textFaint },
+  rowMetaText: { flex: 1, fontFamily: F.body, fontSize: 9.5, color: C.textDim },
+  pill: { flexDirection: 'row', alignItems: 'center', gap: 4, borderWidth: 1, borderRadius: 6, paddingHorizontal: 6, paddingVertical: 3 },
+  pillDot: { width: 4, height: 4, borderRadius: 2 },
+  pillText: { fontFamily: F.bodyBold, fontSize: 8.5, letterSpacing: 0.9 },
+  smallChip: { borderWidth: 1, borderColor: C.border, backgroundColor: C.panelSoft, borderRadius: 5, paddingHorizontal: 5, paddingVertical: 2 },
+  smallChipText: { fontFamily: F.monoSemi, fontSize: 8.5, color: C.textMid },
+  emptyBox: { paddingVertical: 34, paddingHorizontal: 24, alignItems: 'center' },
+  emptyTitle: { fontFamily: F.bodyMedium, fontSize: 13, color: 'rgba(255,255,255,0.78)' },
+  emptySub: { fontFamily: F.body, fontSize: 11, lineHeight: 16, color: C.textDim, marginTop: 6, textAlign: 'center' },
+  note: {
+    flexDirection: 'row',
+    gap: 7,
+    marginHorizontal: 16,
+    marginTop: 10,
+    marginBottom: 14,
+    borderRadius: 12,
+    borderWidth: 1,
+    padding: 9,
+  },
+  noteText: { flex: 1, fontFamily: F.body, fontSize: 9.5, lineHeight: 15 },
+});

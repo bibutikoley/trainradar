@@ -15,14 +15,16 @@ const root = path.dirname(fileURLToPath(import.meta.url));
 const distDir = path.resolve(process.env.DIST_DIR || path.join(root, 'dist'));
 const port = Number(process.env.PORT || 4173);
 const host = process.env.HOST || '127.0.0.1';
+const apiOnly = process.env.API_ONLY === '1' || process.env.API_ONLY === 'true';
+const radarDataPath = path.resolve(process.env.RADAR_DATA_PATH || path.join(root, 'public/data/radar.json'));
 
-if (!fs.existsSync(path.join(distDir, 'index.html'))) {
-  console.error(`No built app found at ${distDir}. Run "npm run build" first.`);
+if (!apiOnly && !fs.existsSync(path.join(distDir, 'index.html'))) {
+  console.error(`No built app found at ${distDir}. Run "npm run build" first (or use API_ONLY=1 for the dev API).`);
   process.exit(1);
 }
 
 const service = new LiveService({
-  radarDataPath: process.env.RADAR_DATA_PATH || path.join(root, 'public/data/radar.json'),
+  radarDataPath,
   cachePath: process.env.LIVE_CACHE_PATH || path.join(root, '.cache/live-state.json'),
 }).start();
 const handleApi = createApiHandler(service);
@@ -52,6 +54,44 @@ const server = http.createServer((req, res) => {
       if (req.url && req.url.startsWith('/api/')) {
         const handled = await handleApi(req, res);
         if (handled) return;
+      }
+      const pathOnly = (req.url || '/').split('?')[0];
+      if (pathOnly === '/data/radar.json') {
+        if (req.method === 'OPTIONS') {
+          res.statusCode = 204;
+          res.setHeader('Access-Control-Allow-Origin', '*');
+          res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+          res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept');
+          res.end();
+          return;
+        }
+        if (req.method === 'GET' || req.method === 'HEAD') {
+          res.setHeader('Access-Control-Allow-Origin', '*');
+          res.setHeader('Cache-Control', 'public, max-age=600');
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          if (req.method === 'HEAD') {
+            res.statusCode = 200;
+            res.end();
+            return;
+          }
+          fs.stat(radarDataPath, (err, st) => {
+            if (err || !st.isFile()) {
+              res.statusCode = 404;
+              res.end('Not found');
+              return;
+            }
+            res.statusCode = 200;
+            res.setHeader('Content-Length', st.size);
+            fs.createReadStream(radarDataPath).pipe(res);
+          });
+          return;
+        }
+      }
+      if (apiOnly) {
+        res.statusCode = 404;
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+        res.end('API-only mode: use /api/* or /data/radar.json');
+        return;
       }
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         res.statusCode = 405;
