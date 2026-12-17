@@ -143,14 +143,44 @@ export function TrainPanel({
       ? `Departed ${-live.dayOffset === 1 ? 'yesterday' : `${-live.dayOffset}d ago`} · ${formatAbsMinClock(live.originDepAbsMin)} IST`
       : `Departed ${formatAbsMinClock(live?.originDepAbsMin ?? 0)} IST`;
 
-  const nextArrClock = live ? formatAbsMinClock(live.nextArrAbsMin) : '';
-  const haltDepClock = live && live.haltDepAbsMin != null ? formatAbsMinClock(live.haltDepAbsMin) : '';
-  const haltRemain = live && live.haltDepAbsMin != null ? live.haltDepAbsMin - snapshot.nowMin : 0;
   // Prefer NTES run-detail delay (LDEL, fresh & authoritative) over the fleet report text.
   const delayMin: number | null = live?.live
     ? (run?.delayMin ?? live.live.delayMin ?? null)
     : null;
   const currentDelayMin = delayMin ?? 0;
+
+  // When NTES run detail is loaded, prefer its projection for the next stop's expected
+  // arrival and the current halt's expected departure (the fleet interpolation only
+  // knows the reported event time).
+  const findRunStop = (code: string | undefined): NtesRunStop | null => {
+    if (!run || !code) return null;
+    for (const s of run.stops) {
+      if (s.code === code || (NTES_TO_RADAR_STATION[s.code] ?? s.code) === code) return s;
+    }
+    return null;
+  };
+  const routeNextStop = live && route ? route.stops[live.nextIdx] : null;
+  const runNextStop = findRunStop(routeNextStop?.code);
+  let nextArrDisplayAbsMin = live ? live.nextArrAbsMin : 0;
+  if (runNextStop) {
+    const fromRun =
+      runNextStop.etaAbs ?? (runNextStop.staAbs != null ? runNextStop.staAbs + (runNextStop.delayArrMin ?? 0) : null);
+    if (fromRun != null) nextArrDisplayAbsMin = fromRun;
+  }
+  const etaDisplayMin = live ? Math.max(0, nextArrDisplayAbsMin - snapshot.nowMin) : 0;
+
+  let haltDepDisplayAbsMin = live ? live.haltDepAbsMin : null;
+  if (live && route && live.phase === 'halted') {
+    const runHalt = findRunStop(route.stops[live.segIndex]?.code);
+    const fromRun =
+      runHalt?.etdAbs ??
+      (runHalt?.stdAbs != null ? runHalt.stdAbs + (runHalt.delayDepMin ?? 0) : null);
+    if (fromRun != null) haltDepDisplayAbsMin = fromRun;
+  }
+
+  const nextArrClock = live ? formatAbsMinClock(nextArrDisplayAbsMin) : '';
+  const haltDepClock = live && haltDepDisplayAbsMin != null ? formatAbsMinClock(haltDepDisplayAbsMin) : '';
+  const haltRemain = live && haltDepDisplayAbsMin != null ? haltDepDisplayAbsMin - snapshot.nowMin : 0;
   const reportStationName = live?.live
     ? live.live.eventStationName ||
       (route ? (route.stops[live.live.eventStopIdx]?.name ?? '') : '') ||
@@ -321,7 +351,7 @@ export function TrainPanel({
                   <span className="font-mono text-[11px] text-white/45">{nextStopLabel.code}</span> · arrives{' '}
                   <span className="font-mono text-[11.5px] text-white/85">{nextArrClock} IST</span>{' '}
                   <span className={`font-medium ${isNtesLive ? 'text-emerald-300' : 'text-amber-200/85'}`}>
-                    ({formatEta(live.etaMin)})
+                    ({formatEta(etaDisplayMin)})
                   </span>
                 </>
               ) : haltStopLabel ? (
@@ -402,7 +432,7 @@ export function TrainPanel({
               />
               <Stat
                 label="Next stop in"
-                value={etaShort(live.etaMin)}
+                value={etaShort(etaDisplayMin)}
                 sub={
                   live.phase === 'moving' && nextStopLabel
                     ? `${nextStopLabel.code} · ${nextArrClock}`
@@ -721,33 +751,28 @@ const LiveRouteTimeline = memo(function LiveRouteTimeline({
     let depStopAbs = schedDepAbs + shift;
     let delayMin = 0;
     let platform = '';
-    let hasNtesTimes = false;
     if (hit) {
       platform = hit.platform || '';
       if (i === 0) {
         const t0 = hit.etdAbs ?? hit.stdAbs ?? hit.etaAbs ?? hit.staAbs;
-        if (t0 != null) {
-          arrAbs = t0;
-          depStopAbs = t0;
-          hasNtesTimes = true;
-        }
+        const dep = t0 ?? schedDepAbs + (hit.delayDepMin ?? hit.delayArrMin ?? shift);
+        arrAbs = dep;
+        depStopAbs = dep;
         delayMin = hit.delayDepMin ?? hit.delayArrMin ?? 0;
       } else if (i === last) {
         const tl = hit.etaAbs ?? hit.staAbs ?? hit.etdAbs ?? hit.stdAbs;
-        if (tl != null) {
-          arrAbs = tl;
-          depStopAbs = tl;
-          hasNtesTimes = true;
-        }
+        const arr = tl ?? schedArrAbs + (hit.delayArrMin ?? hit.delayDepMin ?? shift);
+        arrAbs = arr;
+        depStopAbs = arr;
         delayMin = hit.delayArrMin ?? hit.delayDepMin ?? 0;
       } else {
         const ta = hit.etaAbs ?? hit.staAbs;
         const td = hit.etdAbs ?? hit.stdAbs;
-        if (ta != null) {
-          arrAbs = ta;
-          hasNtesTimes = true;
-        }
-        if (td != null) depStopAbs = td;
+        const da = hit.delayArrMin ?? hit.delayDepMin ?? shift;
+        const dd = hit.delayDepMin ?? hit.delayArrMin ?? shift;
+        // NTES returns **UA** for many upcoming ETAs; fall back to schedule + NTES delay.
+        arrAbs = ta ?? schedArrAbs + da;
+        depStopAbs = td ?? schedDepAbs + dd;
         delayMin = Math.max(hit.delayArrMin ?? 0, hit.delayDepMin ?? 0);
       }
     }
@@ -858,9 +883,9 @@ const LiveRouteTimeline = memo(function LiveRouteTimeline({
               </>
             )}
           </span>
-          {(arrChip || depChip || (hasNtesTimes && delayMin > 0)) && (
+          {(arrChip || depChip || (hit && delayMin > 1)) && (
             <span className="mt-1 flex items-center justify-end gap-1">
-              {hasNtesTimes && delayMin > 0 && (
+              {hit && delayMin > 1 && (
                 <span className="rounded border border-amber-300/25 bg-amber-300/10 px-1 py-px font-mono text-[8px] font-semibold text-amber-200/90">
                   {formatDelayMinutes(delayMin)}
                 </span>
