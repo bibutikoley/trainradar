@@ -1,92 +1,179 @@
-<img src="assets/icon.svg" width="64" height="64" alt="TrainRadar icon">
+<p align="center">
+  <img src="assets/icon.svg" width="92" height="92" alt="TrainRadar icon" />
+</p>
 
-# TrainRadar India
+<h1 align="center">TrainRadar India</h1>
 
-A flight-radar-style live map of **trains running across the Indian Railways network right now**, built with React, MapLibre GL JS, and official **Indian Railways NTES (CRIS)** live running-status data.
+<p align="center">
+  <b>A flight-radar-style live map of every train running across Indian Railways.</b><br/>
+  Powered by official <b>NTES / CRIS</b> live running status · 5,000+ timetables · 8,697 stations · no API keys
+</p>
 
-> **Live vs estimate.** In normal mode TrainRadar only plots trains that NTES confirms are currently running, anchored to NTES's last reported station event and interpolated along the train's **current NTES timetable** leg. Positions, speeds and ETAs are still interpolated between station reports — Indian Railways does not publish GPS positions — so treat map positions as accurate-to-the-leg estimates, not exact track locations. If the live API is unavailable (or during time travel), the app clearly labels a timetable-estimate/simulation mode.
+<p align="center">
+  <img alt="Live NTES" src="https://img.shields.io/badge/LIVE-NTES%20%2F%20CRIS-10b981?style=for-the-badge" />
+  <img alt="React 19" src="https://img.shields.io/badge/React-19-61dafb?style=for-the-badge&logo=react&logoColor=0b101d" />
+  <img alt="Vite 8" src="https://img.shields.io/badge/Vite-8-646cff?style=for-the-badge&logo=vite&logoColor=white" />
+  <img alt="TypeScript 7" src="https://img.shields.io/badge/TypeScript-7-3178c6?style=for-the-badge&logo=typescript&logoColor=white" />
+  <img alt="MapLibre GL JS 6" src="https://img.shields.io/badge/MapLibre-GL%20JS%206-38bdf8?style=for-the-badge" />
+  <img alt="48 tests passing" src="https://img.shields.io/badge/tests-48%20passing-22c55e?style=for-the-badge&logo=vitest&logoColor=white" />
+</p>
 
-## What it does
+<p align="center">
+  <img src="assets/screenshots/hero.png" alt="TrainRadar India live map showing the national fleet, the selected Sachkhand Express route, NTES live status and delay, and its timetable timeline" />
+</p>
 
-- **Live fleet on one map** — arrows coloured by fleet (Premium, Superfast, Express & Mail, Passenger & Local), rotated to travel direction and sized by zoom, updated every second. The header shows `LIVE · NTES`, active count and sync age; stale/fallback states are flagged.
-- **NTES-verified running trains only** — the backend sweeps NTES `GetTrainInstance` for every train in the timetable dataset, keeps only instances with `trainStatus = 1` (departed, not yet arrived) and a fresh position event, and discards stale/ghost instances and trains that are not running.
-- **Official current NTES route & schedule for live trains** — live trains are drawn on their current NTES schedule (major halts + WTT points, fetched via `ShowFullRunJson` and cached), not the older open timetable. This matters because the open dataset has stale timings and even mismatched number→route pairings for some trains; live mode shows the NTES name/route (e.g. an official `CSMT DHULE EXP` instead of a stale pairing) and search matches NTES names too.
-- **Train panel** — live status (en route / halted), NTES delay, last reported station event and how long ago it was reported, next halt and expected arrival, speed, covered distance, journey progress. A background on-demand `ShowFullRunJson` call adds NTES run details: last-update text, next platform, coach order, NTES delay, and stop-level actual/expected times and delays in the timeline. Minor WTT points show the current NTES schedule shifted by the interpolated delay.
-- **Live station boards** — station panel fetches NTES `TrainsAtStationJson` for the next 4 hours: expected times (from NTES delays), platform, delay badges, cancellation/divert flags, at-platform state, NTES-only locals/specials not in the timetable dataset, and live coach order where available. Falls back to a clearly labelled timetable estimate if NTES has no board for the code.
-- **Follow mode** — selected running trains stay centred as the camera glides with them; drag the map to stop following.
-- **Time travel (`SIM`)** — popover on the clock jumps to any IST date & time or nudges −6h / −1h / +1h / +6h. This replays the published open timetable (not live NTES data) and is labelled `SIM · TIMETABLE`.
-- **Search** — train numbers, names (including official NTES live names), station codes and names; running trains rank first; `↑` `↓` `Enter` `Esc`, `⌘K` / `Ctrl+K` to focus.
-- **Shareable deep links** — `?train=12951` and `?station=NDLS` stay in sync with the selection.
-- **Fleet layers, dark/light Esri Canvas basemaps, responsive layouts** — desktop side panels, tablet/phone bottom sheet, compact header search on small screens.
+<p align="center">
+  <sub>Live fleet across India · route for <code>12716 SACHKHAND EXP</code> · official NTES delay, next platform, coach order and stop timeline</sub>
+</p>
 
-## Run it
+## ✨ Why TrainRadar?
 
-Requires Node 20+ (developed on Node 26) and internet access for NTES + map tiles.
+Most train sites show a text status or a stale timetable. TrainRadar puts **every train that Indian Railways confirms is running right now** on one live map, and lets you drill into any of them like a flight tracker.
+
+- 🛰️ **Truly live fleet** — sweeps NTES for all 5,083 trains in the dataset every ~45 s and shows only verified running trains (typically ~690 at a time), filtering out days-old ghost instances.
+- 🗺️ **Live positions anchored to real NTES reports** — each marker is anchored to NTES's last reported station event (arrived / departed + time + delay) and interpolated along the train's **current NTES timetable leg** to the next actual halt.
+- 🚆 **Official current NTES routes, schedules & names** — live trains use NTES's own timetable (major halts + WTT points) and identity, not the older open dataset, so renamed stations and current schedules are handled accurately.
+- 📋 **Rich train detail** — NTES delay, last reported station & age, expected next stop, journey progress, next platform, full coach order, NTES update notes, and a stop timeline with NTES actual/expected times and delay badges.
+- 🏙️ **Live NTES station boards** — next 4 hours of arrivals & departures with expected times, platforms, delays, cancellations, diverted flags, at-platform state, and “NTES only” local trains/specials not in the timetable dataset.
+- 🔍 **Search that finds live trains** — by number, name (including official NTES live names), station or code; running trains and live matches rank first.
+- ⏳ **Time travel (`SIM`)** — jump to any IST date & time or nudge ±1h / ±6h to replay the published open timetable, clearly labelled as simulation.
+- 🎥 **Follow mode, fleet layers, deep links, dark/light basemaps, responsive mobile sheet** — `?train=12951` and `?station=NDLS` links are shareable.
+
+## 📸 Screenshots
+
+<table>
+  <tr>
+    <td width="68%" valign="top">
+      <img src="assets/screenshots/station-board.png" alt="NTES live station board for New Delhi showing expected times, platforms, delays and statuses" width="100%" />
+      <br/><sub><b>Live station boards</b> — expected times, platforms, delays and NTES-only locals</sub>
+    </td>
+    <td width="32%" valign="top" align="center">
+      <img src="assets/screenshots/mobile.png" alt="TrainRadar on mobile showing a live Rajdhani Express with NTES status" width="240" />
+      <br/><sub><b>Mobile bottom sheet</b> — live status, delay, next stop and coach order</sub>
+    </td>
+  </tr>
+</table>
+
+## 🚀 Quick start
+
+Requires **Node 20+** (developed on Node 26) and internet access for NTES + map tiles.
 
 ```bash
 npm install
-npm run dev        # Vite dev server + live API middleware → http://127.0.0.1:5173
+npm run dev        # Vite dev server + live API → http://127.0.0.1:5173
+```
+
+Production build with the bundled live backend:
+
+```bash
+npm run build && npm start   # → http://127.0.0.1:4173
 ```
 
 | Script | What it does |
 | --- | --- |
-| `npm run dev` | Vite dev server; `/api/*` is served by the bundled live-service middleware |
+| `npm run dev` | Vite dev server on `:5173`; `/api/*` served by the live-service middleware |
 | `npm run build` | Type-check (`tsc --noEmit`) + production build to `dist/` |
-| `npm start` | Standalone production server (`server.mjs`): serves `dist/` **and** the live API on http://127.0.0.1:4173 (run `npm run build` first) |
-| `npm run preview` | Vite preview server on http://127.0.0.1:4173 (also mounts the live API middleware) |
-| `npm test` | Vitest unit tests (IST maths, timetable engine, live NTES parsers, live interpolation, station boards, search) |
-| `npm run data` | Rebuild `public/data/radar.json` from upstream open data (needs network; caches in `.cache/`) |
+| `npm start` | Standalone Node server (`server.mjs`): serves `dist/` **and** the live API on `:4173` |
+| `npm run preview` | Vite preview on `:4173` with the live API middleware |
+| `npm test` | Vitest suite — IST maths, timetable engine, NTES parsers, live interpolation, boards, search (48 tests) |
+| `npm run data` | Rebuild `public/data/radar.json` from the open timetable dataset (needs network) |
 
-The live API runs in-process in dev/preview/standalone server. A purely static deployment without the backend still works: the UI detects `/api/live` is unreachable and falls back to a clearly labelled timetable estimate.
+> **First run:** the live service starts with a full NTES fleet sweep (~40 s) and prefetches current schedules for active trains. Until that finishes the UI shows a clearly labelled timetable estimate. Subsequent runs load `.cache/` instantly.
 
-### Live service behaviour & caches
+## 🧠 How it works
 
-- **Fleet sweep:** every ~45 s the service queries `GetTrainInstance` for all 5,083 trains in `public/data/radar.json` (concurrency 8, ~40 s, 0 errors in testing) and atomically swaps the live set. Currently-active trains are queried first each cycle. Last good state is persisted to `.cache/live-state.json` for instant startup (served immediately, flagged stale until the first new sweep finishes).
-- **NTES schedule prefetch:** after each sweep, active trains missing a schedule (or older than 24 h) are queued for `ShowFullRunJson`; each response is flattened into major halts + nested `WTTSTNS` WTT points with offsets relative to origin departure, stored in memory and persisted to `.cache/ntes-schedules.json` (~4 MB for ~700 active trains). The schedule set is versioned and served by `/api/schedules`.
-- **On-demand caches:** `/api/train/:no` (full-run detail, ~20 s TTL), `/api/station/:code` (station board, ~40 s TTL), in-flight request dedupe.
-- **Tunables:** `NTES_CONCURRENCY`, `NTES_TIMEOUT_MS`, `NTES_SWEEP_PAUSE_MS`, `NTES_SCHEDULE_CONCURRENCY`, `NTES_SCHEDULE_BATCH`, `LIVE_CACHE_PATH`, `NTES_SCHEDULES_CACHE_PATH`, `RADAR_DATA_PATH`, `PORT`, `HOST`.
-- **API routes:** `GET /api/live`, `GET /api/schedules`, `GET /api/train/:no?startDate=DD-Mon-YYYY`, `GET /api/station/:code?hours=4&name=...`, `GET /api/health`.
+```mermaid
+flowchart LR
+    subgraph IR["Indian Railways · NTES / CRIS"]
+        GI["GetTrainInstance: live position events"]
+        FR["ShowFullRunJson: current schedules & run details"]
+        SB["TrainsAtStationJson: station boards"]
+    end
 
-## Keyboard shortcuts
+    subgraph BE["Node live backend"]
+        SW["Fleet sweep every ~45 s: 5,083 trains"]
+        SC["Schedule prefetch + disk caches"]
+        API["/api/live · /api/schedules · /api/train/:no · /api/station/:code"]
+    end
 
-| Key | Action |
+    subgraph FE["React + MapLibre frontend"]
+        ENG["Radar engine: event-anchored interpolation"]
+        UI["Live map · train panel · station boards"]
+    end
+
+    GI --> SW --> API
+    FR --> SC --> API
+    SB --> API
+    API --> ENG --> UI
+```
+
+1. **Fleet sweep** — the backend calls `GetTrainInstance` for every train in the dataset. An instance counts as live only when `trainStatus = 1` (departed, not yet arrived), its position event parses and is fresh (≤ 12 h old), and it is not reported at the destination.
+2. **Current schedules** — active trains get a `ShowFullRunJson` schedule fetch, flattened into major halts + nested `WTTSTNS` passing points, cached in `.cache/ntes-schedules.json` (24 h). The live set is served by `/api/live`; schedules are versioned and served by `/api/schedules`.
+3. **Event-anchored interpolation** — the client resolves the reported station on the train's NTES route, sits at the halt for its scheduled halt time after an `AR` event, then interpolates along the route polyline to the **next actual halt** using the current NTES leg duration and the reported event time. Overdue reports clamp at the next halt; off-route/diverted reports are omitted rather than guessed.
+4. **On-demand detail** — selecting a live train fetches fresh run detail (ETAs, platforms, coach order, NTES delay/update text) and overlays it on the schedule timeline. Station panels fetch live NTES boards with short TTL caches.
+5. **Offline / SIM fallback** — the open timetable dataset (`public/data/radar.json`) powers time-travel replay and the clearly labelled estimate shown when the live API is unavailable.
+
+### API routes
+
+| Route | Purpose |
 | --- | --- |
-| `⌘K` / `Ctrl+K` | Focus search |
-| `↑` / `↓` | Move through search results |
-| `Enter` | Open highlighted search result |
-| `Esc` | Close search / time-travel popover / open train or station panel (ignored inside inputs) |
+| `GET /api/live` | Verified running fleet + sync metadata (`scheduleVersion`, sweep stats, stale flag) |
+| `GET /api/schedules` | Current NTES schedules for active trains |
+| `GET /api/train/:no?startDate=DD-Mon-YYYY` | Normalized NTES full-run detail for a train |
+| `GET /api/station/:code?hours=4&name=...` | Normalized NTES live station board |
+| `GET /api/health` | Sweep state, schedule cache state, service config |
 
-## How the live radar works
+## ⚡ Accuracy: what is live and what is estimated
 
-1. **NTES client (`server/ntes.mjs`)** — talks to the official Indian Railways NTES mobile API at `https://enquiry.indianrail.gov.in/crisns/AppServAnd` (`service=TrainRunningMob`), wrapping requests in the mobile app's AES-128-CBC `jsonIn` envelope. No API key or account is needed. Parsers cover position text (`Departed from X(CODE) at HH:MM DD-Mon (Delay: HH:MM)` / `(On Time)` / omitted delay → unknown), full runs, current schedules (flattened WTT stops with halt flags), and station boards (expected times computed from schedule + NTES delay, verified to match NTES's own ETA/ETD fields).
-2. **Live service (`server/live-service.mjs`)** — sweeps instances, selects active runs, prefetches NTES schedules, persists caches, serves API endpoints. An instance counts as live only if `trainStatus = 1`, its position event is parseable and no older than 12 h (NTES can leave days-old "running" instances behind), and not in the future beyond 60 min. If several candidates exist, the freshest event wins.
-3. **Client engine (`src/lib/engine.ts`)** — `RadarEngine.liveSnapshot(feed, nowMs, schedules)`:
-   - looks up the train's official NTES schedule and resolves the reported event station (exact code, or renamed station alias such as `CSMT→CSTM`, `VGLJ→JHS`, `RKMP→HBJ`);
-   - finds the next **actual halt** (NTES major stop, not a WTT passing point) after the event;
-   - during a reported arrival (`AR`) it sits at the station for the scheduled halt duration, then moves; during/after departure (`DR`/`AR`) it interpolates linearly along the route polyline between mapped station coordinates using the schedule leg duration, anchored to the NTES event time (so reported delays automatically shift the position and expected arrival);
-   - clamps overdue reports at the next halt until NTES updates, omits trains reported at their destination, and **drops trains whose event cannot be resolved on their route** (currently diverted trains reporting at off-schedule stations) instead of guessing;
-   - `snapshot(nowMs)` remains the open-timetable replay used for `SIM` and the pre-sync / API-failure fallback.
-4. **UI (`src/components/*`)** — TopBar (brand, search, LIVE/SYNCING/ESTIMATE/SIM status, counts, IST clock + time travel), FiltersPanel / CategoryStrip, TrainPanel (live card, NTES run detail, own status-coloured timeline for NTES route + halts), StationPanel (NTES live board + fallback), MapView (arrow layer, live route/remaining/travelled polyline from the active route, follow camera, live tooltip). `useLiveFeed` polls `/api/live` every 10 s; `useLiveSchedules` fetches `/api/schedules` whenever the schedule version changes; the map clock ticks every second.
+> **Live ≠ GPS.** Indian Railways does not publish live GPS positions. TrainRadar only plots trains NTES confirms are running, but between NTES station reports the marker is interpolated along the timetable leg. The UI always shows the NTES last report, its age and the data source (`LIVE · NTES`, `SYNCING NTES`, `ESTIMATE`, `SIM · TIMETABLE`).
 
-## Data & attribution
+- **Running set & routes:** official NTES (`GetTrainInstance` + current `ShowFullRunJson` schedules) — live mode shows `LIVE · NTES`.
+- **Delays:** NTES-reported delay; when the fleet position text omits a delay suffix it is treated as unknown rather than “on time”, and the selected-train panel fills in the official NTES `LDEL` delay.
+- **Stop timelines:** NTES actual/expected times and delay badges on NTES halts; minor WTT points show the current NTES schedule shifted by the interpolated delay.
+- **Station boards:** NTES expected times (schedule + NTES delay), platforms, coach order, cancellation/divert flags; falls back to a labelled timetable estimate if NTES has no board for a code.
+- **Diverted trains** reporting outside their scheduled WTT route are omitted (~2% of the live set) because their diverted path geometry is unavailable.
+- **Open dataset caveat:** the open timetable dataset is stale in places and has some mismatched number→route pairings — which is exactly why live mode uses NTES identity/schedules and only uses the open dataset for station coordinates, search, offline/SIM mode and fallback.
+- **NTES endpoint:** public but undocumented mobile API; failed requests are retried and the last good state is kept flagged stale if upstream fails.
 
-- **Live running status, schedules, station boards:** Indian Railways **NTES / CRIS** (`enquiry.indianrail.gov.in`), accessed through its public mobile app endpoint. This is the official source behind IRCTC's live running status. `https://www.irctc.co.in` itself was unreachable from the build environment (connection/HTTP2 failures), so the NTES/CRIS endpoint is used directly.
-- **Offline timetable & station coordinates:** Indian Railway Data (`prasenjit-27/Indian-Railway-Data`, MIT), derived from DataMeet open Indian Railways datasets — `public/data/radar.json` (~6 MB, 5,083 trains, 8,697 stations). Used for offline/SIM mode, search, station coordinates, and fallback.
-- **Basemap:** Esri Canvas `World_Dark_Gray_Base` / `World_Light_Gray_Base` with label overlays: © Esri, HERE, Garmin, © OpenStreetMap contributors.
-- No API keys, accounts or paid feeds are required.
+## 🏗️ Project structure
 
-## Accuracy notes & limitations
+```text
+server/
+  ntes.mjs           NTES/CRIS client, AES envelope, parsers & normalizers
+  live-service.mjs   fleet sweep, schedule prefetch, caches, API data layer
+  api.mjs            /api/* routes
+  vite-plugin.mjs    mounts API in Vite dev/preview
+  ntes.test.mjs      parser/normalizer tests
+server.mjs           standalone production server (static dist + API)
+src/
+  lib/engine.ts      timetable + live route engine (event-anchored interpolation)
+  lib/hooks.ts       live feed, schedules, train run & station board hooks
+  lib/live.ts        live/estimate/sim mode derivation + station aliases
+  components/        MapView (MapLibre), TopBar, TrainPanel, StationPanel, SearchBox, …
+  lib/engine.test.ts / live.test.ts
+public/data/radar.json   open timetable dataset (5,083 trains, 8,697 stations)
+scripts/build-data.mjs   rebuilds radar.json from open data
+```
 
-- **Not GPS.** NTES reports station events (arrival/departure/“departed from”) and delays; between reports the position is interpolated along the timetable leg. A train can sit slightly off the actual track because route geometry is straight lines between station coordinates, and minor route points without coordinates are bridged.
-- **Report lag.** NTES position updates can trail the real train by minutes; when a report becomes overdue the marker is held at the next halt until the next report arrives. The live card always shows the NTES last report and its age.
-- **Delay can be unknown in the fleet feed.** NTES sometimes omits the delay suffix on `GetTrainInstance` position text (common at non-halting report points); it is treated as unknown (`delay n/a` / omitted badge), not as “on time”. The selected train's detail panel fills in the official `LDEL` delay from `ShowFullRunJson` when it loads.
-- **Schedules are current NTES values** for live trains; the open dataset's timetables can be stale or mis-paired, so they are not used for live routes when NTES data is available. A route-verified timetable fallback exists only if the schedule set is temporarily unavailable.
-- **Diverted trains** whose reports fall at stations outside their scheduled WTT route (e.g. “[Train is Diverted between …]”) are omitted from the live map because their diverted path geometry is not available; ~2% of the live set during testing.
-- **Inactive/ghost instances** are filtered by `trainStatus`, freshness and event plausibility; a train reported at its destination is removed even if NTES still lists it as status 1 briefly.
-- **Station codes:** NTES uses renamed codes for some major stations (`CSMT`, `MMCT`, `PRYJ`, `VGLJ`, `DDU`, `AY`, `RKMP`); a small alias table maps them to the open dataset's station codes. A few brand-new minor stations are not in the coordinates database and are skipped/held.
-- **Offline/SIM timetable**: running-day masks, specials and real cancellations in the open dataset may not match today's actual operations — that mode is explicitly labelled estimate/simulation.
-- **Unofficial endpoint:** the NTES mobile API is public but undocumented and its envelope/fields may change; the service retries failed requests and keeps the last good live state flagged stale if upstream fails.
+## 🛠️ Tech stack
 
-## Tech
+React 19 · TypeScript 7 · Vite 8 · Tailwind CSS v4 · MapLibre GL JS 6 (Esri Canvas basemaps) · lucide-react · Fontsource variable fonts (Inter, Space Grotesk, JetBrains Mono) · Vitest 5 · Node.js ESM backend (no framework, no database, no API keys).
 
-Vite 8 · React 19 · TypeScript 7 · Tailwind CSS v4 · MapLibre GL JS 6 · lucide-react · Fontsource variable fonts (Inter, Space Grotesk, JetBrains Mono) · Vitest 5 · Node `http` server + NTES/CRIS client.
+## 🌐 Deployment note
+
+The frontend is a static SPA and can be hosted on GitHub Pages / Cloudflare Pages / any static host, but the live backend (`server.mjs`) must run somewhere always-on (VPS, Railway, Render, Fly.io, Cloudflare Tunnel, etc.). Without it the UI automatically falls back to a labelled timetable estimate. The backend serves `dist/` itself too (`npm run build && npm start`), which is the simplest all-in-one deployment.
+
+## 🗺️ Data & attribution
+
+- **Live running status, schedules, station boards:** Indian Railways **NTES / CRIS** (`enquiry.indianrail.gov.in`) via its public mobile endpoint — the official source behind IRCTC's live running status. (`irctc.co.in` was unreachable from the build environment, so the NTES/CRIS endpoint is used directly.)
+- **Offline timetable & station coordinates:** Indian Railway Data (`prasenjit-27/Indian-Railway-Data`, MIT), derived from DataMeet open Indian Railways datasets.
+- **Basemap:** Esri Canvas `World_Dark_Gray_Base` / `World_Light_Gray_Base` with label overlays — © Esri, HERE, Garmin, © OpenStreetMap contributors.
+
+No API keys, accounts or paid feeds are required.
+
+---
+
+<p align="center">
+  <sub>Built for train watchers, map nerds and anyone who has ever waited on a platform wondering “where is my train?”</sub><br/>
+  <b>If TrainRadar is useful to you, consider giving it a ⭐!</b>
+</p>
