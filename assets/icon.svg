@@ -1,24 +1,24 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#0b1020"/>
-      <stop offset="1" stop-color="#170a28"/>
+      <stop offset="0" stop-color="#ec5ffb"/>
+      <stop offset="0.48" stop-color="#c026d3"/>
+      <stop offset="1" stop-color="#5b21b6"/>
     </linearGradient>
-    <radialGradient id="glow" cx="50%" cy="46%" r="55%">
-      <stop offset="0" stop-color="#e879f9" stop-opacity="0.35"/>
-      <stop offset="1" stop-color="#e879f9" stop-opacity="0"/>
+    <radialGradient id="sheen" cx="28%" cy="18%" r="75%">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.28"/>
+      <stop offset="0.55" stop-color="#ffffff" stop-opacity="0"/>
     </radialGradient>
-    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#e879f9"/>
-      <stop offset="0.55" stop-color="#c026d3"/>
-      <stop offset="1" stop-color="#6d28d9"/>
-    </linearGradient>
+    <radialGradient id="depth" cx="75%" cy="92%" r="70%">
+      <stop offset="0" stop-color="#2e1065" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#2e1065" stop-opacity="0"/>
+    </radialGradient>
   </defs>
   <rect width="1024" height="1024" fill="url(#bg)"/>
-  <rect width="1024" height="1024" fill="url(#glow)"/>
-  <rect x="222" y="222" width="580" height="580" rx="160" fill="url(#tile)"/>
-  <circle cx="512" cy="526" r="182" fill="none" stroke="#ffffff" stroke-opacity="0.32" stroke-width="20"/>
-  <circle cx="512" cy="526" r="116" fill="none" stroke="#ffffff" stroke-opacity="0.22" stroke-width="20"/>
-  <path d="M512 352 L621 636 L512 581 L403 636 Z" fill="#ffffff"/>
-  <circle cx="512" cy="520" r="23" fill="#c026d3"/>
+  <rect width="1024" height="1024" fill="url(#depth)"/>
+  <rect width="1024" height="1024" fill="url(#sheen)"/>
+  <circle cx="512" cy="522" r="292" fill="none" stroke="#ffffff" stroke-opacity="0.34" stroke-width="26"/>
+  <circle cx="512" cy="522" r="192" fill="none" stroke="#ffffff" stroke-opacity="0.22" stroke-width="22"/>
+  <path d="M512 238 L688 724 L512 630 L336 724 Z" fill="#ffffff"/>
+  <circle cx="512" cy="512" r="38" fill="#a21caf"/>
 </svg>
