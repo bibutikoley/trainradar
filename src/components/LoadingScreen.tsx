@@ -76,8 +76,10 @@ export function LoadingScreen({ stage, error, onRetry }: LoadingScreenProps) {
             {stage}
           </div>
 
-          <div className="absolute -bottom-16 w-[300px] text-center text-[9.5px] leading-relaxed text-white/25 sm:w-[360px]">
+          <div className="absolute -bottom-20 w-[300px] text-center text-[9.5px] leading-relaxed text-white/25 sm:w-[380px]">
             Timetable data: Indian Railway Data / DataMeet (MIT) · Map © OpenStreetMap contributors
+            <br />
+            Not affiliated with Indian Railways · Data may be inaccurate · Use at your own risk
           </div>
         </div>
       )}

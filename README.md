@@ -18,6 +18,10 @@
   <img alt="48 tests passing" src="https://img.shields.io/badge/tests-48%20passing-22c55e?style=for-the-badge&logo=vitest&logoColor=white" />
 </p>
 
+> [!WARNING]
+> **Disclaimer:** TrainRadar is an independent project and is **not affiliated with or endorsed by Indian Railways, IRCTC, CRIS or NTES**. Live feeds, timetables, positions, delays, ETAs and station boards may be delayed, incomplete, inaccurate or unavailable, and positions between station reports are estimates — not GPS.
+> **You use TrainRadar at your own risk. We are not responsible or liable for any inconsistencies, data issues, inaccuracies, losses or damages arising from the use of this app or its data.** Always verify travel information with official Indian Railways sources before making decisions.
+
 <p align="center">
   <img src="assets/screenshots/hero.png" alt="TrainRadar India live map showing the national fleet, the selected Sachkhand Express route, NTES live status and delay, and its timetable timeline" />
 </p>
@@ -162,6 +166,14 @@ React 19 · TypeScript 7 · Vite 8 · Tailwind CSS v4 · MapLibre GL JS 6 (Esri 
 ## 🌐 Deployment note
 
 The frontend is a static SPA and can be hosted on GitHub Pages / Cloudflare Pages / any static host, but the live backend (`server.mjs`) must run somewhere always-on (VPS, Railway, Render, Fly.io, Cloudflare Tunnel, etc.). Without it the UI automatically falls back to a labelled timetable estimate. The backend serves `dist/` itself too (`npm run build && npm start`), which is the simplest all-in-one deployment.
+
+## ⚠️ Disclaimer & limitation of liability
+
+TrainRadar is an independent, unofficial project. It is **not affiliated with, endorsed by, or connected to Indian Railways, IRCTC, CRIS, NTES or any government body**.
+
+The app aggregates data from third-party and official public sources and estimates positions between station reports. Data can be incomplete, delayed, outdated, misclassified, unavailable, or contain errors or inconsistencies (including train identities, routes, timings, delays, platforms, coach positions and station boards).
+
+**This software and all data are provided “as is”, without warranty of any kind. You use TrainRadar entirely at your own risk. We are not responsible or liable for any inconsistencies, data issues, inaccuracies, service interruptions, losses or damages arising from the use of, or reliance on, this app or its data.** Do not rely on TrainRadar as your sole source for travel decisions — always confirm with official Indian Railways sources.
 
 ## 🗺️ Data & attribution
 

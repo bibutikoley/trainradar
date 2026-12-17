@@ -60,7 +60,7 @@ export function MapControls({ basemap, onToggleBasemap, onZoomIn, onZoomOut, onR
       </div>
 
       <div className="pointer-events-none fixed bottom-1.5 left-3 z-20 max-w-[calc(100%-24px)] rounded-md bg-[#05070d]/65 px-1.5 py-0.5 text-[9px] leading-snug text-white/45 backdrop-blur-sm lg:left-4 lg:truncate">
-        Basemap © Esri, HERE, Garmin, © OpenStreetMap contributors · Timetable: Indian Railway Data / DataMeet
+        Use at your own risk · Not affiliated with Indian Railways · Basemap © Esri, HERE, Garmin, © OpenStreetMap contributors · Timetable: Indian Railway Data / DataMeet
       </div>
     </>
   );
