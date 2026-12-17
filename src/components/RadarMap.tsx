@@ -4,6 +4,7 @@ import Svg, { Path } from 'react-native-svg';
 import {
   Camera,
   GeoJSONSource,
+  Images,
   Layer,
   Map,
   Marker,
@@ -29,6 +30,13 @@ const EMPTY_LINE = (): GeoJSON.Feature<GeoJSON.LineString> => ({
 });
 
 const INDIA_BOUNDS: [number, number, number, number] = [67.6, 6.2, 97.8, 35.9];
+
+const ARROW_IMAGES = {
+  'arrow-premium': require('../../assets/map-arrows/arrow-premium.png'),
+  'arrow-superfast': require('../../assets/map-arrows/arrow-superfast.png'),
+  'arrow-express': require('../../assets/map-arrows/arrow-express.png'),
+  'arrow-passenger': require('../../assets/map-arrows/arrow-passenger.png'),
+};
 
 function buildStyle(basemap: BasemapKey): StyleSpecification {
   const b = BASEMAPS[basemap];
@@ -230,7 +238,8 @@ export function RadarMap({
         type: 'Feature',
         properties: {
           id: live.train.id,
-          color: live.train.catColor,
+          icon: `arrow-${live.train.catKey}`,
+          bearing: Math.round(live.bearing * 10) / 10,
           gps: live.live?.gps ? 1 : 0,
         },
         geometry: { type: 'Point', coordinates: [round(live.lon, 5), round(live.lat, 5)] },
@@ -335,6 +344,8 @@ export function RadarMap({
           maxZoom={15}
         />
 
+        <Images images={ARROW_IMAGES} />
+
         {/* Selected route */}
         {selectedTrain && routeCoords.length >= 2 && (
           <GeoJSONSource id="sel-route" data={routeLine}>
@@ -409,14 +420,30 @@ export function RadarMap({
           }}
         >
           <Layer
-            id="trains-circles"
-            type="circle"
+            id="trains-arrows"
+            type="symbol"
+            layout={{
+              'icon-image': ['get', 'icon'],
+              'icon-rotate': ['get', 'bearing'],
+              'icon-rotation-alignment': 'map',
+              'icon-pitch-alignment': 'map',
+              'icon-allow-overlap': true,
+              'icon-ignore-placement': true,
+              'icon-size': [
+                'interpolate',
+                ['linear'],
+                ['zoom'],
+                3.5, 0.22,
+                5, 0.3,
+                6.5, 0.4,
+                8, 0.52,
+                10, 0.66,
+                12, 0.8,
+                14, 0.95,
+              ],
+            }}
             paint={{
-              'circle-color': ['get', 'color'],
-              'circle-radius': ['interpolate', ['linear'], ['zoom'], 3.5, 3.2, 6, 5, 9, 7.5, 12, 9],
-              'circle-opacity': 0.92,
-              'circle-stroke-width': 1.4,
-              'circle-stroke-color': 'rgba(3, 7, 18, 0.92)',
+              'icon-opacity': ['interpolate', ['linear'], ['zoom'], 4, 0.85, 7, 1],
             }}
           />
         </GeoJSONSource>
