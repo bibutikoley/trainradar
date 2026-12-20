@@ -155,6 +155,7 @@ export function TrainPanel({
   const delayMin: number | null = live?.live
     ? (run?.delayMin ?? live.live.delayMin ?? null)
     : null;
+  // Unknown fleet delay falls back to 0 for minor-stop shift until NTES LDEL is available.
   const currentDelayMin = delayMin ?? 0;
 
   // When NTES run detail is loaded, prefer its projection for the next stop's expected
@@ -452,7 +453,9 @@ export function TrainPanel({
                   ? 'Device GPS active'
                   : gpsActive && deviceLocation.status === 'requesting'
                     ? 'Waiting for device GPS…'
-                    : 'Use device GPS for this train'}
+                    : gpsActive && deviceLocation.status === 'error'
+                      ? 'Device GPS unavailable'
+                      : 'Use device GPS for this train'}
               </div>
               <div
                 className={`mt-0.5 ${
@@ -469,7 +472,7 @@ export function TrainPanel({
                     ? 'Allow location access in your browser to use this device as the train’s live position.'
                     : gpsActive && deviceLocation.error
                       ? deviceLocation.error
-                      : 'Only while travelling on this train. Your location never leaves this browser.'}
+                      : 'Only while travelling on this train. Coordinates are not sent to the TrainRadar server; map tiles come from Esri.'}
               </div>
             </div>
             <button

@@ -110,8 +110,9 @@ export function NearbyPanel({
                   Waiting for your device location…
                 </div>
                 <p className="mt-1.5 text-[10.5px] leading-relaxed text-white/45">
-                  Allow location access in your browser prompt. Your coordinates stay on this device and are
-                  never uploaded.
+                  Allow location access in your browser prompt. Your coordinates are not sent to the TrainRadar
+                  server; map tiles are still requested from Esri and may reveal your approximate area to that
+                  provider.
                 </p>
                 <button
                   type="button"
@@ -132,7 +133,11 @@ export function NearbyPanel({
             ) : (
               <>
                 <div className="text-[12px] font-medium text-white/80">
-                  {status === 'denied' ? 'Location permission denied' : 'Location sharing is off'}
+                  {status === 'denied'
+                    ? 'Location permission denied'
+                    : status === 'error' && error
+                      ? 'Location unavailable'
+                      : 'Location sharing is off'}
                 </div>
                 <p className="mt-1.5 text-[10.5px] leading-relaxed text-white/45">
                   {error ||
@@ -188,7 +193,8 @@ export function NearbyPanel({
                 </button>
               </div>
               <div className="mt-1.5 text-[9px] leading-snug text-white/30">
-                Stays on this device; nothing is uploaded or shared.
+                Not sent to the TrainRadar server. Basemap tiles are fetched from Esri and may reveal your
+                approximate area to that provider. Closing this panel stops location sharing.
               </div>
             </div>
 

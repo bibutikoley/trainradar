@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CategoryStrip, FiltersPanel } from './components/FiltersPanel';
 import { LoadingScreen } from './components/LoadingScreen';
 import { MapControls } from './components/MapControls';
-import { MapView, type MapApi } from './components/MapView';
+import type { MapApi } from './components/MapView';
 import { NearbyPanel } from './components/NearbyPanel';
 import { StationPanel } from './components/StationPanel';
 import { TopBar } from './components/TopBar';
@@ -13,6 +13,8 @@ import { deriveTracker, feedIsReady } from './lib/live';
 import type { BasemapKey, RadarData } from './lib/types';
 
 const ALL_CATS = [0, 1, 2, 3];
+// MapLibre GL JS is the largest dependency; keep it in its own lazy chunk.
+const MapView = lazy(() => import('./components/MapView').then((m) => ({ default: m.MapView })));
 const DATA_URL = `${import.meta.env.BASE_URL}data/radar.json`;
 
 function resolveStation(engine: RadarEngine, value: string): number | null {
@@ -74,9 +76,29 @@ export default function App() {
   const scheduleMap = schedulesState.schedules;
   const scheduleCount = scheduleMap ? Object.keys(scheduleMap).length : 0;
   const feedTrainCount = liveFeed?.trains.length ?? 0;
+  const liveFeedReady = feedIsReady(liveFeed);
+  const hasLiveTrains = liveFeedReady && feedTrainCount > 0;
+  const hasSchedules = scheduleCount > 0;
+  const schedulesErrored = schedulesState.error !== null;
+
+  // If the live fleet is ready but the server's schedule prefetch produced nothing
+  // (its failures are hidden in a retry map, returning an empty schedule map), don't
+  // stay in "Syncing NTES" forever: fall back to the radar timetable routes after a
+  // bounded wait. Schedules arriving/erroring or the feed dropping out resets this.
+  const [schedulesTimedOut, setSchedulesTimedOut] = useState(false);
+  useEffect(() => {
+    if (!hasLiveTrains || hasSchedules || schedulesErrored) {
+      setSchedulesTimedOut(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setSchedulesTimedOut(true), 12_000);
+    return () => window.clearTimeout(timer);
+  }, [hasLiveTrains, hasSchedules, schedulesErrored]);
+
   const schedulesReady =
-    feedTrainCount === 0 || scheduleCount > 0 || schedulesState.error !== null;
-  const liveFeedError = liveError ?? schedulesState.error;
+    feedTrainCount === 0 || hasSchedules || schedulesErrored || schedulesTimedOut;
+  // Schedule failures use the radar route fallback; don't mark the fleet feed itself stale.
+  const liveFeedError = liveError;
   const tracker = useMemo(
     () =>
       deriveTracker({
@@ -285,7 +307,12 @@ export default function App() {
 
   const handleStopGps = useCallback(() => setGpsTrainId(null), []);
   const handleCenterUser = useCallback(() => setCenterUserNonce((n) => n + 1), []);
-  const handleCloseNearby = useCallback(() => setNearbyOpen(false), []);
+  const handleCloseNearby = useCallback(() => {
+    // Closing the nearby panel also ends location sharing / onboard GPS override.
+    stopLocation();
+    setGpsTrainId(null);
+    setNearbyOpen(false);
+  }, [stopLocation]);
 
   const handleRetry = useCallback(() => {
     setEngine(null);
@@ -325,20 +352,22 @@ export default function App() {
     <div className="relative h-full w-full overflow-hidden bg-[#05070d] text-slate-100">
       {engine && viewSnapshot ? (
         <>
-          <MapView
-            engine={engine}
-            snapshot={viewSnapshot}
-            selectedTrain={selectedTrain}
-            selectedStationIdx={selectedStationIdx}
-            visibleCats={visibleCats}
-            basemap={basemap}
-            follow={follow}
-            userFix={userFix}
-            centerUserNonce={centerUserNonce}
-            apiRef={mapApiRef}
-            onSelectTrain={handleSelectTrain}
-            onMapDrag={handleMapDrag}
-          />
+          <Suspense fallback={<div className="absolute inset-0 bg-[#05070d]" />}>
+            <MapView
+              engine={engine}
+              snapshot={viewSnapshot}
+              selectedTrain={selectedTrain}
+              selectedStationIdx={selectedStationIdx}
+              visibleCats={visibleCats}
+              basemap={basemap}
+              follow={follow}
+              userFix={userFix}
+              centerUserNonce={centerUserNonce}
+              apiRef={mapApiRef}
+              onSelectTrain={handleSelectTrain}
+              onMapDrag={handleMapDrag}
+            />
+          </Suspense>
 
           <TopBar
             engine={engine}

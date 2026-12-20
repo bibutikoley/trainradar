@@ -77,11 +77,19 @@ export function useLiveSchedules(version: number | null | undefined) {
     if (version == null || version === state.version) return;
     let cancelled = false;
     let timer = 0;
-    const ctrl = new AbortController();
+    let ctrl: AbortController | null = null;
 
     const load = async () => {
+      const reqCtrl = new AbortController();
+      ctrl = reqCtrl;
+      let timedOut = false;
+      const timeout = window.setTimeout(() => {
+        timedOut = true;
+        reqCtrl.abort();
+      }, 20_000);
       try {
-        const res = await fetchSchedules(ctrl.signal);
+        const res = await fetchSchedules(reqCtrl.signal);
+        window.clearTimeout(timeout);
         if (cancelled) return;
         if (res.ok && res.schedules) {
           setState({ version: res.version ?? version, schedules: res.schedules, error: null });
@@ -90,10 +98,12 @@ export function useLiveSchedules(version: number | null | undefined) {
           timer = window.setTimeout(() => setAttempt((a) => a + 1), 5000);
         }
       } catch (err) {
-        if (cancelled || (err as Error)?.name === 'AbortError') return;
+        window.clearTimeout(timeout);
+        if (cancelled) return;
+        if ((err as Error)?.name === 'AbortError' && !timedOut) return;
         setState((prev) => ({
           ...prev,
-          error: err instanceof Error ? err.message : 'NTES schedules unavailable',
+          error: timedOut ? 'NTES schedules timed out' : err instanceof Error ? err.message : 'NTES schedules unavailable',
         }));
         timer = window.setTimeout(() => setAttempt((a) => a + 1), 5000);
       }
@@ -102,7 +112,7 @@ export function useLiveSchedules(version: number | null | undefined) {
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
-      ctrl.abort();
+      ctrl?.abort();
     };
     // attempt is an intentional retry trigger; state.version is checked above.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -135,16 +145,31 @@ export function useTrainRun(
     setLoading(true);
 
     const load = async () => {
-      ctrl = new AbortController();
+      const reqCtrl = new AbortController();
+      ctrl = reqCtrl;
+      let timedOut = false;
+      const timeout = window.setTimeout(() => {
+        timedOut = true;
+        reqCtrl.abort();
+      }, 15_000);
       try {
-        const res = await fetchTrainRun(trainNo, startDate, ctrl.signal);
+        const res = await fetchTrainRun(trainNo, startDate, reqCtrl.signal);
+        window.clearTimeout(timeout);
         if (cancelled) return;
         setData(res);
         if (res.ok) setError(null);
         else setError(res.error || 'NTES run details unavailable');
       } catch (err) {
-        if (cancelled || (err as Error)?.name === 'AbortError') return;
-        setError(err instanceof Error ? err.message : 'NTES run details unavailable');
+        window.clearTimeout(timeout);
+        if (cancelled) return;
+        if ((err as Error)?.name === 'AbortError' && !timedOut) return;
+        setError(
+          timedOut
+            ? 'NTES run details timed out'
+            : err instanceof Error
+              ? err.message
+              : 'NTES run details unavailable',
+        );
       } finally {
         if (!cancelled) {
           setLoading(false);
@@ -188,10 +213,17 @@ export function useStationBoard(
     setLoading(true);
 
     const load = async () => {
-      ctrl = new AbortController();
+      const reqCtrl = new AbortController();
+      ctrl = reqCtrl;
+      let timedOut = false;
+      const timeout = window.setTimeout(() => {
+        timedOut = true;
+        reqCtrl.abort();
+      }, 20_000);
       let nextMs = intervalMs;
       try {
-        const res = await fetchStationBoard(code, hours, name, ctrl.signal);
+        const res = await fetchStationBoard(code, hours, name, reqCtrl.signal);
+        window.clearTimeout(timeout);
         if (cancelled) return;
         setData(res);
         if (res.ok) setError(null);
@@ -200,8 +232,16 @@ export function useStationBoard(
           nextMs = 15_000;
         }
       } catch (err) {
-        if (cancelled || (err as Error)?.name === 'AbortError') return;
-        setError(err instanceof Error ? err.message : 'NTES station board unavailable');
+        window.clearTimeout(timeout);
+        if (cancelled) return;
+        if ((err as Error)?.name === 'AbortError' && !timedOut) return;
+        setError(
+          timedOut
+            ? 'NTES station board timed out'
+            : err instanceof Error
+              ? err.message
+              : 'NTES station board unavailable',
+        );
         nextMs = 15_000;
       } finally {
         if (!cancelled) {
@@ -291,6 +331,8 @@ export function useDeviceLocation() {
         const info = geoErrorMessage(err);
         setError(info.message);
         setStatus(info.status);
+        // Drop any previous coordinates so stale GPS isn't kept active after an error.
+        setFix(null);
         if (info.status === 'denied' && watchId.current != null) {
           navigator.geolocation.clearWatch(watchId.current);
           watchId.current = null;

@@ -9,6 +9,7 @@ import {
   normalizeStationBoard,
   parseDelayMinutes,
   parseNtesDateTime,
+  parseTrainInstanceResponse,
   parseTrainPosition,
   selectActiveInstance,
 } from './ntes.mjs';
@@ -23,6 +24,14 @@ describe('NTES date/time parsing', () => {
     expect(formatNtesDate(TODAY)).toBe('17-Dec-2026');
     expect(istAbsMin(NOW)).toBe(TODAY * 1440 + 14 * 60);
     expect(dayIndexFromDateString('nonsense')).toBeNull();
+  });
+
+  it('rejects impossible calendar dates instead of rolling them over', () => {
+    expect(dayIndexFromDateString('31-Feb-2026')).toBeNull();
+    expect(dayIndexFromDateString('29-Feb-2026')).toBeNull();
+    expect(dayIndexFromDateString('29-Feb-2024')).toBe(dayIndexFromDateString('01-Mar-2024') - 1);
+    expect(dayIndexFromDateString('32-Jan-2026')).toBeNull();
+    expect(dayIndexFromDateString('01-Foo-2026')).toBeNull();
   });
 
   it('parses year-less NTES date-times using the closest year', () => {
@@ -102,6 +111,13 @@ describe('selectActiveInstance', () => {
     ];
     expect(selectActiveInstance(list, { nowMs: NOW, trainNo: '11040' })).toBeNull();
     expect(selectActiveInstance(null, { nowMs: NOW, trainNo: '11040' })).toBeNull();
+  });
+
+  it('treats transient NTES alert payloads as upstream errors but invalid-train alerts as empty', () => {
+    expect(parseTrainInstanceResponse({ vInstanceList: [{ trainStatus: 1 }] })).toEqual([{ trainStatus: 1 }]);
+    expect(parseTrainInstanceResponse({ AlertMsg: 'Invalid Train Number' })).toBeNull();
+    expect(parseTrainInstanceResponse({})).toBeNull();
+    expect(() => parseTrainInstanceResponse({ AlertMsg: 'Temporarily unavailable, try later' })).toThrow(/NTES:/);
   });
 });
 
@@ -313,6 +329,59 @@ describe('normalizeFullRun', () => {
     const out = normalizeFullRun({ SchType: 'WTT', AlertMsg: '' }, NOW);
     expect(out.ok).toBe(false);
     expect(out.error).toBeTruthy();
+  });
+
+  it('keeps empty/unknown stop distances and schedule totals null', () => {
+    const raw = {
+      TN: '90001',
+      TNM: 'TEST EXP',
+      STD: '17-Dec-2026',
+      TTLDIST: '',
+      STNS: [
+        { SC: 'AAA', SN: 'ALPHA', STA: 'Source', STD: '10:00 17-Dec', DIST: '', WTTSTNS: [{ SC: 'MID', SN: 'MID', STA: '10:20', STD: '10:20', DIST: '' }] },
+        { SC: 'BBB', SN: 'BETA', STA: '11:00 17-Dec', STD: '11:10 17-Dec', DIST: '   ' },
+        { SC: 'CCC', SN: 'GAMMA', STA: '12:00 17-Dec', STD: 'Destination', DIST: 200 },
+      ],
+    };
+    const schedule = normalizeSchedule(raw, NOW);
+    expect(schedule.ok).toBe(true);
+    expect(schedule.schedule.totalDistKm).toBeNull();
+    expect(schedule.schedule.stops.map((s) => s[4])).toEqual([null, null, null, 200]);
+  });
+
+  it('keeps missing/empty LDEL and TTLDIST unknown instead of coercing to zero', () => {
+    const base = () => ({
+      TN: '12716',
+      TNM: 'SACHKHAND EXP',
+      STD: '17-Dec-2026',
+      STNS: [{ SC: 'ASR', SN: 'AMRITSAR', STA: 'Source', STD: '05:30 17-Dec' }],
+    });
+    const missingCases = [
+      {},
+      { LDEL: '', TTLDIST: '' },
+      { LDEL: '   ', TTLDIST: '  ' },
+      { LDEL: null, TTLDIST: null },
+      { LDEL: 'not-a-number', TTLDIST: 'not-a-number' },
+      { LDEL: Number.NaN, TTLDIST: Number.POSITIVE_INFINITY },
+    ];
+    for (const extra of missingCases) {
+      const out = normalizeFullRun({ ...base(), ...extra }, NOW);
+      expect(out.ok).toBe(true);
+      expect(out.run.delayMin).toBeNull();
+      expect(out.run.totalDistKm).toBeNull();
+    }
+
+    const zeroStrings = normalizeFullRun({ ...base(), LDEL: '0', TTLDIST: '0' }, NOW);
+    expect(zeroStrings.run.delayMin).toBe(0);
+    expect(zeroStrings.run.totalDistKm).toBe(0);
+
+    const zeroNumbers = normalizeFullRun({ ...base(), LDEL: 0, TTLDIST: 2072 }, NOW);
+    expect(zeroNumbers.run.delayMin).toBe(0);
+    expect(zeroNumbers.run.totalDistKm).toBe(2072);
+
+    const paddedStrings = normalizeFullRun({ ...base(), LDEL: ' 97 ', TTLDIST: ' 2072 ' }, NOW);
+    expect(paddedStrings.run.delayMin).toBe(97);
+    expect(paddedStrings.run.totalDistKm).toBe(2072);
   });
 });
 

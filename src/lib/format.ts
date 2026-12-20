@@ -177,9 +177,31 @@ export function toIstInputValue(nowMs: number): string {
 /** Parse a datetime-local value as IST wall time → real UTC ms. */
 export function fromIstInputValue(value: string): number | null {
   if (!value) return null;
-  // "YYYY-MM-DDTHH:mm" treated as if UTC, then shifted back by IST offset.
-  const asUtc = Date.parse(`${value.length === 16 ? `${value}:00` : value}Z`);
-  if (!Number.isFinite(asUtc)) return null;
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(value);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = match[6] !== undefined ? Number(match[6]) : 0;
+  if (year < 1000) return null;
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  if (hour > 23 || minute > 59 || second > 59) return null;
+  // "YYYY-MM-DDTHH:mm[:ss]" treated as if UTC, then shifted back by IST offset.
+  // Reject rollovers such as 2026-02-31 or 2024-02-31 by round-tripping the parts.
+  const asUtc = Date.UTC(year, month - 1, day, hour, minute, second);
+  const check = new Date(asUtc);
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day ||
+    check.getUTCHours() !== hour ||
+    check.getUTCMinutes() !== minute ||
+    check.getUTCSeconds() !== second
+  ) {
+    return null;
+  }
   return asUtc - IST_OFFSET_MS;
 }
 

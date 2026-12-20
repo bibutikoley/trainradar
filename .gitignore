@@ -3,3 +3,8 @@ dist
 .cache
 .DS_Store
 *.local
+.env
+.env.*
+!.env.example
+.expo
+/ios

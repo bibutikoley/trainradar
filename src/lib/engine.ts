@@ -594,7 +594,7 @@ export class RadarEngine {
       const list = route.codeToStops.get(code);
       if (!list || list.length === 0) return -1;
       if (list.length === 1) return list[0];
-      const schedTarget = rec.eventAbsMin - (rec.delayMin ?? 0);
+      const schedTarget = rec.eventAbsMin - (rec.delayMin ?? 0); // unknown delay assumed 0 only to disambiguate repeated station codes
       let best = list[0];
       let bestDiff = Infinity;
       for (const i of list) {
@@ -827,7 +827,8 @@ export class RadarEngine {
    * Override a live train's interpolated position with the user's own device GPS fix
    * (opt-in "I'm on this train" mode). The marker sits at the actual device coordinates
    * while progress, covered distance and the next stop are snapped to the nearest point
-   * on the train's live NTES route. Local-only: nothing is uploaded or shared.
+   * on the train's live NTES route. Local-only: never sent to the TrainRadar backend or shared;
+   * basemap tiles are still requested from Esri and can reveal the approximate area to that provider.
    */
   withDeviceGps(snapshot: Snapshot, trainId: string, fix: DeviceLocationFix, nowMs = snapshot.nowMs): Snapshot {
     if (snapshot.mode !== 'live') return snapshot;

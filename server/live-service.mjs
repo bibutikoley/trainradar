@@ -9,20 +9,27 @@ import path from 'node:path';
 import {
   NTES_SOURCE,
   RADAR_TO_NTES_STATION,
+  dayIndexFromDateString,
   fetchFullRun,
   fetchStationBoard,
   fetchTrainInstance,
-  istDayIndex,
   normalizeFullRun,
   normalizeSchedule,
   normalizeStationBoard,
-  parseTrainPosition,
+  parseFiniteNumberOrNull,
   selectActiveInstance,
 } from './ntes.mjs';
 
-const CACHE_VERSION = 1;
+const CACHE_VERSION = 2;
 const SCHEDULE_CACHE_VERSION = 2;
-const LIVE_STALE_AFTER_MS = 4 * 60_000;
+export const LIVE_STALE_AFTER_MS = 4 * 60_000;
+export const LIVE_RECORD_MAX_AGE_MS = 10 * 60_000;
+export const LIVE_SWEEP_MAX_CONSECUTIVE_ERRORS = 24;
+export const LIVE_SWEEP_MIN_SAMPLE = 100;
+export const LIVE_SWEEP_MAX_ERROR_RATE = 0.8;
+export const SCHEDULE_MAX_CONSECUTIVE_ERRORS = 12;
+export const SCHEDULE_BACKOFF_MIN_MS = 15_000;
+export const SCHEDULE_BACKOFF_MAX_MS = 120_000;
 const SCHEDULE_MAX_AGE_MS = 24 * 60 * 60_000;
 const SCHEDULE_RETRY_MS = 60_000;
 const TRAIN_RUN_TTL_MS = 20_000;
@@ -35,6 +42,65 @@ function clampInt(value, fallback, min, max) {
   const n = Number.parseInt(String(value ?? ''), 10);
   if (!Number.isFinite(n)) return fallback;
   return Math.min(max, Math.max(min, n));
+}
+
+/**
+ * Normalize a persisted live-state cache into compact train records.
+ * Returns null when the cache envelope is missing/incompatible.
+ * Unknown delays stay null instead of being coerced to "on time" (0).
+ */
+export function parseLiveCache(cache) {
+  if (!cache || cache.version !== CACHE_VERSION || !Array.isArray(cache.trains)) return null;
+  const trains = [];
+  for (const rec of cache.trains) {
+    if (!rec || typeof rec !== 'object') continue;
+    const trainNo = String(rec.trainNo || '');
+    const startDay = parseFiniteNumberOrNull(rec.startDay);
+    const eventAbsMin = parseFiniteNumberOrNull(rec.eventAbsMin);
+    if (
+      !/^\d{1,6}$/.test(trainNo) ||
+      startDay === null ||
+      !Number.isInteger(startDay) ||
+      eventAbsMin === null
+    ) {
+      continue;
+    }
+    const event = rec.event === 'AR' ? 'AR' : 'DR';
+    trains.push({
+      trainNo,
+      startDay,
+      startDate: String(rec.startDate || ''),
+      event,
+      code: String(rec.code || ''),
+      stationName: String(rec.stationName || ''),
+      eventAbsMin,
+      delayMin: parseFiniteNumberOrNull(rec.delayMin),
+      excp: String(rec.excp || ''),
+      // Unknown timestamp is kept as 0 (old/stale), never treated as freshly synced.
+      syncedAt: Number(rec.syncedAt) || Number(cache.savedAt) || 0,
+    });
+  }
+  return trains;
+}
+
+/** Whether a carried-forward record is still recent enough to keep during request errors. */
+export function isLiveRecordWithinMaxAge(rec, nowMs = Date.now(), maxAgeMs = LIVE_RECORD_MAX_AGE_MS) {
+  if (!rec || typeof rec !== 'object') return false;
+  const syncedAt = Number(rec.syncedAt);
+  if (!Number.isFinite(syncedAt)) return false;
+  return nowMs - syncedAt <= maxAgeMs;
+}
+
+/** Feed is stale when the last completed sweep or any included train record is too old. */
+export function isLiveSnapshotStale(sweep, trains, nowMs = Date.now(), staleAfterMs = LIVE_STALE_AFTER_MS) {
+  const completedAt = Number(sweep?.completedAt);
+  if (sweep?.completedAt && Number.isFinite(completedAt) && nowMs - completedAt > staleAfterMs) return true;
+  if (!Array.isArray(trains)) return false;
+  for (const rec of trains) {
+    const syncedAt = Number(rec?.syncedAt);
+    if (!Number.isFinite(syncedAt) || nowMs - syncedAt > staleAfterMs) return true;
+  }
+  return false;
 }
 
 export class LiveService {
@@ -56,9 +122,17 @@ export class LiveService {
       (this.cachePath ? path.join(path.dirname(this.cachePath), 'ntes-schedules.json') : null);
     this.concurrency = clampInt(options.concurrency ?? process.env.NTES_CONCURRENCY, 8, 1, 16);
     this.timeoutMs = clampInt(options.timeoutMs ?? process.env.NTES_TIMEOUT_MS, 9_000, 1_500, 30_000);
-    this.sweepPauseMs = clampInt(options.sweepPauseMs ?? process.env.NTES_SWEEP_PAUSE_MS, 4_000, 0, 60_000);
+    // Always keep a positive pause between full-fleet sweeps.
+    this.sweepPauseMs = clampInt(options.sweepPauseMs ?? process.env.NTES_SWEEP_PAUSE_MS, 4_000, 1_000, 60_000);
+    this.sweepDeadlineMs = clampInt(
+      options.sweepDeadlineMs ?? process.env.NTES_SWEEP_DEADLINE_MS,
+      4 * 60_000,
+      30_000,
+      30 * 60_000,
+    );
     this.scheduleConcurrency = clampInt(options.scheduleConcurrency ?? process.env.NTES_SCHEDULE_CONCURRENCY, 4, 1, 8);
     this.scheduleBatchSize = clampInt(options.scheduleBatchSize ?? process.env.NTES_SCHEDULE_BATCH, 30, 1, 100);
+    this.fetchTrainInstance = options.fetchTrainInstance || fetchTrainInstance;
     this.log = options.log || ((msg) => console.log(`[live] ${msg}`));
 
     /** @type {string[]} */
@@ -76,6 +150,7 @@ export class LiveService {
         errors: 0,
       },
       refreshing: false,
+      sweepAborted: false,
       lastError: null,
       fatalError: null,
       loadedFromCache: false,
@@ -99,10 +174,15 @@ export class LiveService {
     this.#scheduleQueued = new Set();
     this.#scheduleRetryAfter = new Map();
     this.#lastScheduleSave = 0;
+    this.#scheduleSaveInflight = false;
+    this.#scheduleSavePending = false;
+    this.#scheduleSaveGeneration = 0;
+    this.#sweepFailures = 0;
   }
 
   #started;
   #stopped;
+  #sweepFailures;
   #loop;
   #timer;
   #wake;
@@ -113,6 +193,9 @@ export class LiveService {
   #scheduleQueued;
   #scheduleRetryAfter;
   #lastScheduleSave;
+  #scheduleSaveInflight;
+  #scheduleSavePending;
+  #scheduleSaveGeneration;
 
   start() {
     if (this.#started) return this;
@@ -137,7 +220,8 @@ export class LiveService {
     if (this.#scheduleTimer) clearTimeout(this.#scheduleTimer);
     this.#wake?.();
     this.#scheduleWake?.();
-    this.#saveScheduleCache(true);
+    this.#flushLiveCacheSync();
+    this.#flushScheduleCacheSync();
   }
 
   // ---------- setup / cache ----------
@@ -168,29 +252,8 @@ export class LiveService {
       this.log(`could not read live cache: ${err instanceof Error ? err.message : err}`);
       return;
     }
-    if (!cache || cache.version !== CACHE_VERSION || !Array.isArray(cache.trains)) return;
-    const trains = [];
-    for (const rec of cache.trains) {
-      if (!rec || typeof rec !== 'object') continue;
-      const trainNo = String(rec.trainNo || '');
-      const startDay = Number(rec.startDay);
-      const eventAbsMin = Number(rec.eventAbsMin);
-      const delayMin = Number(rec.delayMin);
-      if (!/^\d{1,6}$/.test(trainNo) || !Number.isFinite(startDay) || !Number.isFinite(eventAbsMin)) continue;
-      const event = rec.event === 'AR' ? 'AR' : 'DR';
-      trains.push({
-        trainNo,
-        startDay,
-        startDate: String(rec.startDate || ''),
-        event,
-        code: String(rec.code || ''),
-        stationName: String(rec.stationName || ''),
-        eventAbsMin,
-        delayMin: Number.isFinite(delayMin) ? delayMin : 0,
-        excp: String(rec.excp || ''),
-        syncedAt: Number(rec.syncedAt) || Number(cache.savedAt) || Date.now(),
-      });
-    }
+    const trains = parseLiveCache(cache);
+    if (!trains) return;
     const prevSweep = cache.sweep && typeof cache.sweep === 'object' ? cache.sweep : {};
     this.state.trains = trains;
     this.state.sweep = {
@@ -206,24 +269,58 @@ export class LiveService {
     this.state.loadedFromCache = true;
   }
 
+  #writeAtomicSync(filePath, payload, label) {
+    try {
+      fs.mkdirSync(path.dirname(filePath), { recursive: true });
+      const tmp = `${filePath}.${process.pid}.${Date.now()}.sync.tmp`;
+      fs.writeFileSync(tmp, payload);
+      fs.renameSync(tmp, filePath);
+    } catch (err) {
+      this.log(`could not write ${label}: ${err instanceof Error ? err.message : err}`);
+    }
+  }
+
+  async #writeAtomicAsync(filePath, payload, label, shouldCommit = null) {
+    const tmp = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
+    try {
+      await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
+      await fs.promises.writeFile(tmp, payload);
+      if (shouldCommit && !shouldCommit()) {
+        await fs.promises.rm(tmp, { force: true });
+        return;
+      }
+      await fs.promises.rename(tmp, filePath);
+    } catch (err) {
+      this.log(`could not write ${label}: ${err instanceof Error ? err.message : err}`);
+      void fs.promises.rm(tmp, { force: true }).catch(() => {});
+    }
+  }
+
+  /** Flush the latest completed live snapshot synchronously on shutdown. */
+  #flushLiveCacheSync() {
+    if (!this.cachePath || this.state.sweep.completedAt == null) return;
+    this.#writeAtomicSync(
+      this.cachePath,
+      JSON.stringify({
+        version: CACHE_VERSION,
+        savedAt: this.state.sweep.completedAt,
+        sweep: this.state.sweep,
+        trains: this.state.trains,
+      }),
+      'live cache',
+    );
+  }
+
   #saveCache(completedAt) {
     if (!this.cachePath) return;
-    try {
-      fs.mkdirSync(path.dirname(this.cachePath), { recursive: true });
-      const tmp = `${this.cachePath}.${process.pid}.tmp`;
-      fs.writeFileSync(
-        tmp,
-        JSON.stringify({
-          version: CACHE_VERSION,
-          savedAt: completedAt,
-          sweep: this.state.sweep,
-          trains: this.state.trains,
-        }),
-      );
-      fs.renameSync(tmp, this.cachePath);
-    } catch (err) {
-      this.log(`could not write live cache: ${err instanceof Error ? err.message : err}`);
-    }
+    if (this.state.sweepAborted) return;
+    const payload = JSON.stringify({
+      version: CACHE_VERSION,
+      savedAt: completedAt,
+      sweep: this.state.sweep,
+      trains: this.state.trains,
+    });
+    void this.#writeAtomicAsync(this.cachePath, payload, 'live cache');
   }
 
   #loadScheduleCacheSync() {
@@ -256,26 +353,48 @@ export class LiveService {
     }
   }
 
+  #serializeScheduleCache(now) {
+    const schedules = {};
+    for (const [no, entry] of this.state.schedules) {
+      schedules[no] = { f: entry.fetchedAt, sd: entry.startDate, s: entry.schedule };
+    }
+    return JSON.stringify({ version: SCHEDULE_CACHE_VERSION, savedAt: now, schedules });
+  }
+
+  /** Synchronous flush used only on shutdown so the process can exit cleanly. */
+  #flushScheduleCacheSync() {
+    if (!this.scheduleCachePath) return;
+    this.#scheduleSaveGeneration += 1;
+    this.#writeAtomicSync(this.scheduleCachePath, this.#serializeScheduleCache(Date.now()), 'schedule cache');
+  }
+
+  /** Persist schedules off the request hot path (async write, throttled to 15 s). */
   #saveScheduleCache(force = false) {
     if (!this.scheduleCachePath) return;
     const now = Date.now();
     if (!force && now - this.#lastScheduleSave < 15_000) return;
     this.#lastScheduleSave = now;
-    try {
-      fs.mkdirSync(path.dirname(this.scheduleCachePath), { recursive: true });
-      const schedules = {};
-      for (const [no, entry] of this.state.schedules) {
-        schedules[no] = { f: entry.fetchedAt, sd: entry.startDate, s: entry.schedule };
-      }
-      const tmp = `${this.scheduleCachePath}.${process.pid}.tmp`;
-      fs.writeFileSync(
-        tmp,
-        JSON.stringify({ version: SCHEDULE_CACHE_VERSION, savedAt: now, schedules }),
-      );
-      fs.renameSync(tmp, this.scheduleCachePath);
-    } catch (err) {
-      this.log(`could not write schedule cache: ${err instanceof Error ? err.message : err}`);
+    if (this.#scheduleSaveInflight) {
+      this.#scheduleSavePending = true;
+      return;
     }
+    this.#scheduleSaveInflight = true;
+    const gen = ++this.#scheduleSaveGeneration;
+    const payload = this.#serializeScheduleCache(now);
+    void this.#writeAtomicAsync(
+      this.scheduleCachePath,
+      payload,
+      'schedule cache',
+      () => gen === this.#scheduleSaveGeneration,
+    ).finally(() => {
+      this.#scheduleSaveInflight = false;
+      if (this.#scheduleSavePending && !this.#stopped) {
+        this.#scheduleSavePending = false;
+        this.#saveScheduleCache(true);
+      } else {
+        this.#scheduleSavePending = false;
+      }
+    });
   }
 
   // ---------- polling loop ----------
@@ -294,21 +413,30 @@ export class LiveService {
 
   async #runLoop() {
     while (!this.#stopped) {
+      let pauseMs = this.sweepPauseMs;
       try {
-        await this.#sweep();
+        await this.sweepOnce();
+        this.#sweepFailures = 0;
       } catch (err) {
         this.state.refreshing = false;
         this.state.lastError = err instanceof Error ? err.message : String(err);
         this.log(`sweep failed: ${this.state.lastError}`);
+        // Back off exponentially (15 s → 120 s cap) after aborted/failed sweeps so a
+        // fast-failing upstream isn't hammered every few seconds.
+        this.#sweepFailures += 1;
+        const base = Math.max(this.sweepPauseMs, 15_000);
+        pauseMs = Math.min(120_000, base * 2 ** Math.min(this.#sweepFailures - 1, 4));
       }
       if (this.#stopped) break;
-      await this.#sleep(this.sweepPauseMs);
+      await this.#sleep(pauseMs);
     }
   }
 
-  async #sweep() {
+  /** One full fleet sweep. Public so tests can drive it without timers/network. */
+  async sweepOnce() {
     this.state.refreshing = true;
     const startedAt = Date.now();
+    const deadlineAt = startedAt + this.sweepDeadlineMs;
     const total = this.trainNumbers.length;
     const prevByNo = new Map(this.state.trains.map((t) => [t.trainNo, t]));
 
@@ -332,29 +460,74 @@ export class LiveService {
     const results = new Map();
     let cursor = 0;
     let errors = 0;
+    let completed = 0;
+    let consecutiveErrors = 0;
+    let aborted = false;
+    let abortReason = null;
+    let abortAfterErrors = 0;
     let found = 0;
     let lastErr = null;
+
+    const triggerAbort = (reason) => {
+      if (!aborted) abortReason = reason;
+      aborted = true;
+    };
 
     const worker = async () => {
       for (;;) {
         const idx = cursor++;
-        if (idx >= queue.length || this.#stopped) break;
+        if (idx >= queue.length || this.#stopped || aborted) break;
+        if (Date.now() > deadlineAt) {
+          triggerAbort('deadline');
+          break;
+        }
         const no = queue[idx];
         try {
-          const list = await fetchTrainInstance(no, { timeoutMs: this.timeoutMs, retries: 1 });
+          const list = await this.fetchTrainInstance(no, { timeoutMs: this.timeoutMs, retries: 1 });
+          completed++;
+          consecutiveErrors = 0;
           if (list && list.length) found++;
           results.set(no, { list, at: Date.now() });
         } catch (err) {
+          completed++;
           errors++;
+          consecutiveErrors++;
           lastErr = err instanceof Error ? err.message : String(err);
           results.set(no, { error: lastErr, at: Date.now() });
+          if (consecutiveErrors >= LIVE_SWEEP_MAX_CONSECUTIVE_ERRORS) {
+            abortAfterErrors = consecutiveErrors;
+            triggerAbort('consecutive-failures');
+          } else if (completed >= LIVE_SWEEP_MIN_SAMPLE && errors / completed >= LIVE_SWEEP_MAX_ERROR_RATE) {
+            triggerAbort('error-rate');
+          }
         }
       }
     };
     await Promise.all(Array.from({ length: Math.min(this.concurrency, queue.length) }, () => worker()));
 
+    // Shutdown/stop during an in-flight sweep: never apply or persist a partial fleet.
+    if (this.#stopped) {
+      this.state.refreshing = false;
+      return;
+    }
+    if (aborted) {
+      this.state.refreshing = false;
+      this.state.sweepAborted = true;
+      const detail =
+        abortReason === 'deadline'
+          ? `sweep deadline of ${Math.round(this.sweepDeadlineMs / 1000)}s exceeded`
+          : abortReason === 'error-rate'
+            ? `error rate ${errors}/${completed} exceeded ${Math.round(LIVE_SWEEP_MAX_ERROR_RATE * 100)}%`
+            : `${abortAfterErrors} consecutive request failures`;
+      const message =
+        `NTES sweep aborted (${detail}; ${errors} of ${total} failed; ${lastErr || 'network error'}); ` +
+        'keeping previous live data';
+      this.state.lastError = message;
+      throw new Error(message);
+    }
     if (errors === total) {
       this.state.refreshing = false;
+      this.state.sweepAborted = true;
       this.state.lastError = `NTES sweep failed for all ${total} trains (${lastErr || 'network error'})`;
       throw new Error(this.state.lastError);
     }
@@ -366,7 +539,7 @@ export class LiveService {
       if (!res) continue;
       if ('error' in res) {
         const prev = prevByNo.get(no);
-        if (prev) active.push(prev);
+        if (prev && isLiveRecordWithinMaxAge(prev, nowMs)) active.push(prev);
         continue;
       }
       const inst = selectActiveInstance(res.list, { nowMs, trainNo: no });
@@ -387,6 +560,7 @@ export class LiveService {
       errors,
     };
     this.state.refreshing = false;
+    this.state.sweepAborted = false;
     this.state.loadedFromCache = false;
     this.state.lastError = errors > 0 ? `${errors} of ${total} NTES requests failed (${lastErr || 'network error'})` : null;
     this.#saveCache(completedAt);
@@ -432,6 +606,8 @@ export class LiveService {
   }
 
   async #runScheduleLoop() {
+    let consecutiveFailures = 0;
+    let backoffMs = 0;
     while (!this.#stopped) {
       this.#enqueueSchedulesForActive(Date.now());
       const batch = [];
@@ -454,10 +630,11 @@ export class LiveService {
 
       let changed = false;
       let cursor = 0;
+      let batchAborted = false;
       const worker = async () => {
         for (;;) {
           const idx = cursor++;
-          if (idx >= batch.length || this.#stopped) break;
+          if (idx >= batch.length || this.#stopped || batchAborted) break;
           const { no, startDate } = batch[idx];
           try {
             const raw = await fetchFullRun(no, startDate, { timeoutMs: 20_000, retries: 1 });
@@ -466,11 +643,17 @@ export class LiveService {
               this.state.schedules.set(no, { fetchedAt: Date.now(), startDate, schedule: norm.schedule });
               this.#scheduleRetryAfter.delete(no);
               changed = true;
+              consecutiveFailures = 0;
+              backoffMs = 0;
             } else {
               this.#scheduleRetryAfter.set(no, Date.now() + SCHEDULE_RETRY_MS);
+              consecutiveFailures += 1;
+              if (consecutiveFailures >= SCHEDULE_MAX_CONSECUTIVE_ERRORS) batchAborted = true;
             }
           } catch {
             this.#scheduleRetryAfter.set(no, Date.now() + SCHEDULE_RETRY_MS);
+            consecutiveFailures += 1;
+            if (consecutiveFailures >= SCHEDULE_MAX_CONSECUTIVE_ERRORS) batchAborted = true;
           }
         }
       };
@@ -488,6 +671,18 @@ export class LiveService {
           this.log(`NTES schedules ready for ${scheduled} of ${active.size} active trains`);
         }
       }
+      if (batchAborted && !this.#stopped) {
+        for (const { no } of batch) {
+          if (!this.#scheduleRetryAfter.has(no)) this.#scheduleRetryAfter.set(no, Date.now() + SCHEDULE_RETRY_MS);
+        }
+        backoffMs = Math.min(
+          SCHEDULE_BACKOFF_MAX_MS,
+          Math.max(SCHEDULE_BACKOFF_MIN_MS, backoffMs ? backoffMs * 2 : SCHEDULE_BACKOFF_MIN_MS),
+        );
+        this.log(`NTES schedule prefetch paused for ${Math.round(backoffMs / 1000)}s after repeated failures`);
+        await this.#scheduleSleep(backoffMs);
+        consecutiveFailures = 0;
+      }
     }
   }
 
@@ -500,13 +695,23 @@ export class LiveService {
         ok: false,
         source: NTES_SOURCE,
         serverTime: now,
-        error: this.state.fatalError,
+        error: 'TrainRadar live service is unavailable',
         trains: [],
       };
     }
     const sweep = this.state.sweep;
+    if (sweep.completedAt == null && this.state.sweepAborted) {
+      return {
+        ok: false,
+        source: NTES_SOURCE,
+        serverTime: now,
+        stale: false,
+        error: 'NTES live data is temporarily unavailable',
+        trains: [],
+      };
+    }
     const ageMs = sweep.completedAt ? now - sweep.completedAt : null;
-    const stale = sweep.completedAt ? ageMs > LIVE_STALE_AFTER_MS : false;
+    const stale = this.state.sweepAborted || isLiveSnapshotStale(sweep, this.state.trains, now);
     let schedulesActive = 0;
     for (const rec of this.state.trains) if (this.state.schedules.has(rec.trainNo)) schedulesActive++;
     return {
@@ -534,14 +739,17 @@ export class LiveService {
   }
 
   health() {
+    const ready = !this.state.fatalError && this.state.sweep.completedAt != null && !this.state.sweepAborted;
     return {
-      ok: !this.state.fatalError,
+      ok: ready,
+      ready,
+      degraded: Boolean(this.state.fatalError || this.state.sweepAborted || this.state.lastError),
+      hasError: Boolean(this.state.fatalError || this.state.lastError),
       service: 'trainradar-live',
       source: NTES_SOURCE,
       time: Date.now(),
       refreshing: this.state.refreshing,
-      lastError: this.state.lastError,
-      fatalError: this.state.fatalError,
+      sweepAborted: this.state.sweepAborted,
       loadedFromCache: this.state.loadedFromCache,
       sweep: this.state.sweep,
       activeTrains: this.state.trains.length,
@@ -561,10 +769,9 @@ export class LiveService {
         concurrency: this.concurrency,
         timeoutMs: this.timeoutMs,
         sweepPauseMs: this.sweepPauseMs,
+        sweepDeadlineMs: this.sweepDeadlineMs,
         scheduleConcurrency: this.scheduleConcurrency,
         scheduleBatchSize: this.scheduleBatchSize,
-        cachePath: this.cachePath,
-        scheduleCachePath: this.scheduleCachePath,
       },
     };
   }
@@ -636,10 +843,14 @@ export class LiveService {
     if (!/^\d{1,6}$/.test(trainNo)) {
       return { ok: false, source: NTES_SOURCE, error: 'Invalid train number', fetchedAt: Date.now() };
     }
-    let startDate =
-      typeof startDateParam === 'string' && /^\d{2}-[A-Za-z]{3}-\d{4}$/.test(startDateParam.trim())
-        ? startDateParam.trim()
-        : null;
+    let startDate = null;
+    if (typeof startDateParam === 'string' && startDateParam.trim()) {
+      const trimmed = startDateParam.trim();
+      if (dayIndexFromDateString(trimmed) === null) {
+        return { ok: false, source: NTES_SOURCE, error: 'Invalid start date', fetchedAt: Date.now(), trainNo };
+      }
+      startDate = trimmed;
+    }
 
     if (!startDate) {
       const active = this.#activeByTrainNo().get(trainNo);
@@ -649,20 +860,19 @@ export class LiveService {
       // Not in the current live snapshot (e.g. right after boot): ask NTES directly.
       let list = null;
       try {
-        list = await fetchTrainInstance(trainNo, { timeoutMs: this.timeoutMs, retries: 1 });
-      } catch {
-        list = null;
+        list = await this.fetchTrainInstance(trainNo, { timeoutMs: this.timeoutMs, retries: 1 });
+      } catch (err) {
+        return {
+          ok: false,
+          source: NTES_SOURCE,
+          fetchedAt: Date.now(),
+          trainNo,
+          error: err instanceof Error ? err.message : 'Upstream NTES request failed',
+        };
       }
-      const today = istDayIndex();
-      let best = null;
-      for (const inst of list || []) {
-        if (!inst || Number(inst.trainStatus) !== 1) continue;
-        const pos = parseTrainPosition(inst.trainPosition, today);
-        if (!pos) continue;
-        if (!best || pos.eventAbsMin > best.absMin) best = { absMin: pos.eventAbsMin, startDate: String(inst.startDate || '') };
-      }
-      if (best && best.startDate) {
-        startDate = best.startDate;
+      const active = selectActiveInstance(list, { nowMs: Date.now(), trainNo });
+      if (active?.startDate) {
+        startDate = active.startDate;
       } else {
         return {
           ok: false,
@@ -732,6 +942,7 @@ export class LiveService {
     if (!/^[A-Z0-9]{1,10}$/.test(requestedCode)) {
       return { ok: false, source: NTES_SOURCE, error: 'Invalid station code', fetchedAt: Date.now() };
     }
+    const safeName = String(nameParam || '').trim().slice(0, 120);
     let hours = Number.parseInt(String(hoursParam ?? '4'), 10);
     if (!Number.isFinite(hours)) hours = 4;
     hours = Math.min(8, Math.max(1, hours));
@@ -765,7 +976,7 @@ export class LiveService {
                 requestedCode,
                 ntesCode: candidate,
                 stationCode: norm.stationCode || candidate,
-                stationName: norm.stationName || String(nameParam || ''),
+                stationName: norm.stationName || safeName,
                 hours: norm.hours,
                 total: norm.total,
                 entries: norm.entries,

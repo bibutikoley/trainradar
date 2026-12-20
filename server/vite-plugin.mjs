@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createApiHandler } from './api.mjs';
+import { applyCorsHeaders, createApiHandler } from './api.mjs';
 import { LiveService } from './live-service.mjs';
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
@@ -11,6 +11,7 @@ const repoRoot = fileURLToPath(new URL('..', import.meta.url));
  */
 export function liveApiPlugin(options = {}) {
   let handlerPromise = null;
+  let serviceInstance = null;
 
   const getHandler = () => {
     if (!handlerPromise) {
@@ -20,10 +21,25 @@ export function liveApiPlugin(options = {}) {
           cachePath: options.cachePath || process.env.LIVE_CACHE_PATH || path.join(repoRoot, '.cache/live-state.json'),
         });
         service.start();
+        if (service.state.fatalError) {
+          service.stop();
+          throw new Error('Live service failed to start (check RADAR_DATA_PATH)');
+        }
+        serviceInstance = service;
         return createApiHandler(service);
+      });
+      // Allow a later request to retry service creation if startup failed.
+      handlerPromise.catch(() => {
+        handlerPromise = null;
       });
     }
     return handlerPromise;
+  };
+
+  const stopService = () => {
+    serviceInstance?.stop();
+    serviceInstance = null;
+    handlerPromise = null;
   };
 
   const mount = (middlewares) => {
@@ -32,18 +48,17 @@ export function liveApiPlugin(options = {}) {
       getHandler()
         .then((handler) => handler(req, res))
         .catch((err) => {
+          console.error('[live-api] middleware failed:', err);
           if (res.headersSent) {
             res.end();
             return;
           }
           res.statusCode = 500;
           res.setHeader('Content-Type', 'application/json; charset=utf-8');
-          res.end(
-            JSON.stringify({
-              ok: false,
-              error: err instanceof Error ? err.message : 'Live API middleware failed',
-            }),
-          );
+          res.setHeader('Cache-Control', 'no-store');
+          res.setHeader('X-Content-Type-Options', 'nosniff');
+          applyCorsHeaders(req, res);
+          res.end(JSON.stringify({ ok: false, error: 'Live API middleware failed' }));
         });
     });
   };
@@ -52,9 +67,11 @@ export function liveApiPlugin(options = {}) {
     name: 'trainradar-live-api',
     configureServer(server) {
       mount(server.middlewares);
+      server.httpServer?.once('close', stopService);
     },
     configurePreviewServer(server) {
       mount(server.middlewares);
+      server.httpServer?.once('close', stopService);
     },
   };
 }

@@ -62,7 +62,8 @@ export interface LiveFeedTrain {
   stationName: string;
   /** IST-pseudo minutes of the reported event */
   eventAbsMin: number;
-  delayMin: number;
+  /** delay in minutes, or null when NTES did not report it */
+  delayMin: number | null;
   excp: string;
   /** server epoch ms when this train's instance data was fetched */
   syncedAt: number;
@@ -231,7 +232,7 @@ export interface StationBoardResponse {
   error?: string;
 }
 
-// ---------- Device geolocation (user's own device; never leaves the browser) ----------
+// ---------- Device geolocation (user's own device; not sent to the TrainRadar backend) ----------
 
 export interface DeviceLocationFix {
   lat: number;

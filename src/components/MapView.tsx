@@ -500,47 +500,18 @@ export function MapView({
     }
   }, [basemap, ready]);
 
+  const selectedLive = selectedTrain && snapshot ? snapshot.byId.get(selectedTrain.id) ?? null : null;
+  const selectedLiveRoute = selectedLive?.route ?? null;
+
   // ---- selection: full route + fly to ----
   useEffect(() => {
     if (!ready) return;
     const map = mapRef.current;
     if (!map) return;
-    const routeSrc = map.getSource('sel-route') as GeoJSONSource | undefined;
-    const stopsSrc = map.getSource('sel-stops') as GeoJSONSource | undefined;
-    const doneSrc = map.getSource('sel-done') as GeoJSONSource | undefined;
-    const glowSrc = map.getSource('sel-glow') as GeoJSONSource | undefined;
     setHover(null);
     removeSelectedMarker();
 
-    if (!selectedTrain) {
-      void routeSrc?.setData(EMPTY_LINE());
-      void glowSrc?.setData(EMPTY_LINE());
-      void stopsSrc?.setData(EMPTY_FC());
-      void doneSrc?.setData(EMPTY_LINE());
-      return;
-    }
-
-    const color = selectedTrain.catColor;
-    const selLive = snapshotRef.current?.byId.get(selectedTrain.id);
-    const coords = selLive?.route
-      ? liveRouteCoordinates(engine, selLive.route)
-      : routeCoordinates(engine, selectedTrain);
-    const line: GeoJSON.Feature = {
-      type: 'Feature',
-      properties: { color },
-      geometry: { type: 'LineString', coordinates: coords },
-    };
-    void routeSrc?.setData(line);
-    void glowSrc?.setData(line);
-    void doneSrc?.setData(EMPTY_LINE());
-    void stopsSrc?.setData({
-      type: 'FeatureCollection',
-      features: coords.map((c) => ({
-        type: 'Feature',
-        properties: { color },
-        geometry: { type: 'Point', coordinates: c },
-      })),
-    });
+    if (!selectedTrain) return;
 
     const live = snapshotRef.current?.byId.get(selectedTrain.id);
     flyHoldRef.current = performance.now() + 1550;
@@ -564,6 +535,47 @@ export function MapView({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedTrain?.id, ready]);
+
+  // ---- selection: route & stop geometry ----
+  // Re-runs when the selected train's route identity changes (e.g. timetable estimate
+  // → live NTES route, or schedules arriving) without re-running the camera flyTo.
+  useEffect(() => {
+    if (!ready) return;
+    const map = mapRef.current;
+    if (!map) return;
+    const routeSrc = map.getSource('sel-route') as GeoJSONSource | undefined;
+    const stopsSrc = map.getSource('sel-stops') as GeoJSONSource | undefined;
+    const doneSrc = map.getSource('sel-done') as GeoJSONSource | undefined;
+    const glowSrc = map.getSource('sel-glow') as GeoJSONSource | undefined;
+
+    if (!selectedTrain) {
+      void routeSrc?.setData(EMPTY_LINE());
+      void glowSrc?.setData(EMPTY_LINE());
+      void stopsSrc?.setData(EMPTY_FC());
+      void doneSrc?.setData(EMPTY_LINE());
+      return;
+    }
+
+    const color = selectedTrain.catColor;
+    const coords = selectedLiveRoute
+      ? liveRouteCoordinates(engine, selectedLiveRoute)
+      : routeCoordinates(engine, selectedTrain);
+    const line: GeoJSON.Feature = {
+      type: 'Feature',
+      properties: { color },
+      geometry: { type: 'LineString', coordinates: coords },
+    };
+    void routeSrc?.setData(line);
+    void glowSrc?.setData(line);
+    void stopsSrc?.setData({
+      type: 'FeatureCollection',
+      features: coords.map((c) => ({
+        type: 'Feature',
+        properties: { color },
+        geometry: { type: 'Point', coordinates: c },
+      })),
+    });
+  }, [selectedTrain, selectedLiveRoute, engine, ready]);
 
   // ---- selection: station marker + fly to ----
   useEffect(() => {

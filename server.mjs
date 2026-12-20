@@ -7,14 +7,41 @@
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { pipeline } from 'node:stream';
+import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { createApiHandler } from './server/api.mjs';
+import zlib from 'node:zlib';
+import { applyCorsHeaders, createApiHandler } from './server/api.mjs';
 import { LiveService } from './server/live-service.mjs';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
+
+// Load local .env (Node >= 20.12 / 21.7) so server settings work outside the shell.
+const envFile = path.join(root, '.env');
+if (typeof process.loadEnvFile === 'function' && fs.existsSync(envFile)) {
+  try {
+    process.loadEnvFile(envFile);
+  } catch (err) {
+    console.error(`[server] could not load .env: ${err instanceof Error ? err.message : err}`);
+  }
+}
+
 const distDir = path.resolve(process.env.DIST_DIR || path.join(root, 'dist'));
 const port = Number(process.env.PORT || 4173);
+if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+  console.error(`Invalid PORT: ${process.env.PORT}`);
+  process.exit(1);
+}
 const host = process.env.HOST || '127.0.0.1';
+
+function normalizeBase(value) {
+  let base = String(value || '/').trim();
+  if (!base || base === '/') return '/';
+  if (!base.startsWith('/')) base = `/${base}`;
+  if (!base.endsWith('/')) base = `${base}/`;
+  return base;
+}
+const basePath = normalizeBase(process.env.VITE_BASE_PATH || process.env.BASE_PATH || '/');
 
 if (!fs.existsSync(path.join(distDir, 'index.html'))) {
   console.error(`No built app found at ${distDir}. Run "npm run build" first.`);
@@ -45,6 +72,89 @@ const MIME = {
   '.map': 'application/json; charset=utf-8',
   '.txt': 'text/plain; charset=utf-8',
 };
+const COMPRESSIBLE = new Set(['.html', '.js', '.mjs', '.css', '.json', '.svg', '.txt', '.map']);
+
+const gzipAsync = promisify(zlib.gzip);
+const pipelineAsync = promisify(pipeline);
+
+function staticHeaders(res, filePath) {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Content-Security-Policy', "frame-ancestors 'self'");
+  if (path.basename(filePath) === 'index.html') {
+    res.setHeader('Cache-Control', 'no-cache');
+  } else if (filePath.startsWith(path.join(distDir, 'assets') + path.sep)) {
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+  } else {
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+  }
+}
+
+async function sendStatic(req, res, filePath, stat) {
+  const ext = path.extname(filePath).toLowerCase();
+  const type = MIME[ext] || 'application/octet-stream';
+  const etag = `W/"${stat.size}-${Math.round(stat.mtimeMs)}"`;
+  const lastModified = stat.mtime.toUTCString();
+  res.setHeader('ETag', etag);
+  res.setHeader('Last-Modified', lastModified);
+  staticHeaders(res, filePath);
+
+  if (req.headers['if-none-match'] === etag) {
+    res.statusCode = 304;
+    res.end();
+    return;
+  }
+  const ifModifiedSince = req.headers['if-modified-since'];
+  if (!req.headers['if-none-match'] && ifModifiedSince && Date.parse(ifModifiedSince) >= Math.floor(stat.mtimeMs / 1000) * 1000) {
+    res.statusCode = 304;
+    res.end();
+    return;
+  }
+
+  res.statusCode = 200;
+  res.setHeader('Content-Type', type);
+
+  if (req.method === 'HEAD') {
+    res.setHeader('Content-Length', stat.size);
+    res.end();
+    return;
+  }
+
+  const acceptEncoding = String(req.headers['accept-encoding'] || '');
+  const canCompress = COMPRESSIBLE.has(ext) && stat.size > 1024;
+  const useBr = canCompress && /\bbr\b/.test(acceptEncoding);
+  const useGzip = canCompress && !useBr && /\bgzip\b/.test(acceptEncoding);
+  if (canCompress) res.setHeader('Vary', 'Accept-Encoding');
+
+  const isAbort = (err) =>
+    err && (err.code === 'ERR_STREAM_PREMATURE_CLOSE' || err.code === 'ECONNRESET' || err.code === 'EPIPE');
+  if (useBr || useGzip) {
+    res.setHeader('Content-Encoding', useBr ? 'br' : 'gzip');
+    const stream = fs.createReadStream(filePath);
+    const compressor = useBr
+      ? zlib.createBrotliCompress({
+          params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 5 },
+        })
+      : zlib.createGzip({ level: 6 });
+    try {
+      await pipelineAsync(stream, compressor, res);
+    } catch (err) {
+      stream.destroy();
+      res.destroy();
+      if (!isAbort(err)) console.error('[server] stream failed:', err);
+    }
+    return;
+  }
+
+  res.setHeader('Content-Length', stat.size);
+  try {
+    await pipelineAsync(fs.createReadStream(filePath), res);
+  } catch (err) {
+    res.destroy();
+    if (!isAbort(err)) console.error('[server] stream failed:', err);
+  }
+}
 
 const server = http.createServer((req, res) => {
   void (async () => {
@@ -68,6 +178,21 @@ const server = http.createServer((req, res) => {
         res.end('Bad request');
         return;
       }
+      if (basePath !== '/') {
+        if (pathname === basePath.slice(0, -1)) {
+          res.statusCode = 308;
+          res.setHeader('Location', basePath);
+          res.end();
+          return;
+        }
+        if (!pathname.startsWith(basePath)) {
+          res.statusCode = 404;
+          res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+          res.end('Not found');
+          return;
+        }
+        pathname = `/${pathname.slice(basePath.length)}`;
+      }
       if (pathname === '/' || !path.extname(pathname)) pathname = '/index.html';
       const filePath = path.resolve(distDir, `.${pathname}`);
       if (filePath !== distDir && !filePath.startsWith(`${distDir}${path.sep}`)) {
@@ -75,30 +200,26 @@ const server = http.createServer((req, res) => {
         res.end('Forbidden');
         return;
       }
-      fs.stat(filePath, (err, stat) => {
-        if (err || !stat.isFile()) {
-          res.statusCode = 404;
-          res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-          res.end('Not found');
-          return;
-        }
-        res.statusCode = 200;
-        res.setHeader('Content-Type', MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream');
-        res.setHeader('Content-Length', stat.size);
-        res.setHeader(
-          'Cache-Control',
-          path.basename(filePath) === 'index.html' ? 'no-cache' : 'public, max-age=3600',
-        );
-        if (req.method === 'HEAD') {
-          res.end();
-          return;
-        }
-        fs.createReadStream(filePath).pipe(res);
-      });
+      let stat;
+      try {
+        stat = await fs.promises.stat(filePath);
+      } catch {
+        stat = null;
+      }
+      if (!stat || !stat.isFile()) {
+        res.statusCode = 404;
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+        res.end('Not found');
+        return;
+      }
+      await sendStatic(req, res, filePath, stat);
     } catch (err) {
       if (!res.headersSent) {
         res.statusCode = 500;
         res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+        if (req.url && req.url.startsWith('/api/')) {
+          applyCorsHeaders(req, res);
+        }
         res.end('Internal server error');
       } else {
         res.end();
@@ -108,8 +229,13 @@ const server = http.createServer((req, res) => {
   })();
 });
 
+server.on('error', (err) => {
+  console.error(`[server] failed to listen on ${host}:${port}: ${err instanceof Error ? err.message : err}`);
+  process.exit(1);
+});
+
 server.listen(port, host, () => {
-  console.log(`TrainRadar → http://${host}:${port}`);
+  console.log(`TrainRadar → http://${host}:${port}${basePath === '/' ? '' : basePath}`);
 });
 
 function shutdown() {

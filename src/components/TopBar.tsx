@@ -228,6 +228,7 @@ function ClockControl({ nowMs, clockMs, simTime, onSimTime, time, date, simulate
       e.stopPropagation();
       setOpen(false);
     };
+    document.addEventListener('pointerdown', onDown);
     document.addEventListener('keydown', onKey, true);
     return () => {
       document.removeEventListener('pointerdown', onDown);

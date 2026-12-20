@@ -2,17 +2,28 @@
  * Indian Railways NTES (CRIS) mobile API client, used as the official live
  * running-status source for TrainRadar.
  *
- * Endpoint: https://enquiry.indianrail.gov.in/crisns/AppServAnd
- * The mobile app wraps query strings in an AES-128-CBC encrypted "jsonIn" envelope
- * (MD5 integrity prefix + hex-encoded base64 ciphertext). No API key or account is
- * required; this module is the only place that knows about the envelope.
+ * The undocumented mobile endpoint encrypts query strings in an AES-128-CBC
+ * "jsonIn" envelope (MD5 integrity prefix + hex-encoded base64 ciphertext). The
+ * envelope constants below are public protocol constants reverse-engineered from
+ * the official Android client — NOT credentials or secrets. MD5 is mandated by
+ * that envelope format and is not relied on for security (TLS protects transport;
+ * the response `#` prefix is not treated as authentication). No API key or
+ * account is required; this module is the only place that knows about the envelope.
+ *
+ * Override `NTES_ENDPOINT` / `NTES_USER_AGENT` via env if upstream policy changes
+ * or for testing.
  */
 import crypto from 'node:crypto';
 
-const KEY = Buffer.from('8EA4DB2CC1EB3DC5');
-const IV = Buffer.from('7DC5EB3BB4DB6EA8');
-const SECRET = '645fbc1e56e23365f2f3c204ae0899f6';
-const ENDPOINT = 'https://enquiry.indianrail.gov.in/crisns/AppServAnd';
+const ENVELOPE_KEY = Buffer.from('8EA4DB2CC1EB3DC5');
+const ENVELOPE_IV = Buffer.from('7DC5EB3BB4DB6EA8');
+const ENVELOPE_CHECKSUM_SALT = '645fbc1e56e23365f2f3c204ae0899f6';
+const DEFAULT_ENDPOINT = 'https://enquiry.indianrail.gov.in/crisns/AppServAnd';
+const DEFAULT_USER_AGENT = 'Dalvik/2.1.0 (Linux; Android 11)';
+
+// Read lazily so .env values loaded after module evaluation (e.g. by server.mjs) apply.
+const endpoint = () => (process.env.NTES_ENDPOINT || DEFAULT_ENDPOINT).trim();
+const userAgent = () => (process.env.NTES_USER_AGENT || DEFAULT_USER_AGENT).trim();
 
 export const NTES_SOURCE = 'Indian Railways NTES (CRIS)';
 export const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -63,7 +74,9 @@ export function dayIndexFromDateString(text) {
   const dd = Number(m[1]);
   const yy = Number(m[3]);
   if (dd < 1 || dd > 31) return null;
-  return Math.floor(Date.UTC(yy, mon, dd) / DAY_MS);
+  const dt = new Date(Date.UTC(yy, mon, dd));
+  if (dt.getUTCFullYear() !== yy || dt.getUTCMonth() !== mon || dt.getUTCDate() !== dd) return null;
+  return Math.floor(dt.getTime() / DAY_MS);
 }
 
 /**
@@ -163,8 +176,8 @@ export function parseTrainPosition(text, refDay = istDayIndex()) {
 // ---------- encrypted transport ----------
 
 function buildEnvelope(data) {
-  const hash = crypto.createHash('md5').update(data + SECRET).digest('hex').toUpperCase();
-  const cipher = crypto.createCipheriv('aes-128-cbc', KEY, IV);
+  const hash = crypto.createHash('md5').update(data + ENVELOPE_CHECKSUM_SALT).digest('hex').toUpperCase();
+  const cipher = crypto.createCipheriv('aes-128-cbc', ENVELOPE_KEY, ENVELOPE_IV);
   const enc = Buffer.concat([cipher.update(data, 'utf8'), cipher.final()]);
   const hex = Buffer.from(enc.toString('base64'), 'utf8').toString('hex').toUpperCase();
   return `${hash}#${hex}`;
@@ -172,10 +185,11 @@ function buildEnvelope(data) {
 
 function decodeEnvelope(enc) {
   if (typeof enc !== 'string') throw new Error('NTES response missing envelope');
+  // The checksum prefix is protocol framing, not authentication; TLS protects transport.
   const payload = enc.includes('#') ? enc.slice(enc.indexOf('#') + 1) : enc;
   const b64 = Buffer.from(payload, 'hex').toString('utf8');
   const raw = Buffer.from(b64, 'base64');
-  const decipher = crypto.createDecipheriv('aes-128-cbc', KEY, IV);
+  const decipher = crypto.createDecipheriv('aes-128-cbc', ENVELOPE_KEY, ENVELOPE_IV);
   const text = Buffer.concat([decipher.update(raw), decipher.final()]).toString('utf8');
   try {
     return JSON.parse(text);
@@ -187,12 +201,12 @@ function decodeEnvelope(enc) {
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function requestOnce(payload, timeoutMs) {
-  const res = await fetch(ENDPOINT, {
+  const res = await fetch(endpoint(), {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       charset: 'utf-8',
-      'User-Agent': 'Dalvik/2.1.0 (Linux; Android 11)',
+      'User-Agent': userAgent(),
     },
     body: JSON.stringify({ jsonIn: buildEnvelope(payload) }),
     signal: AbortSignal.timeout(timeoutMs),
@@ -233,10 +247,24 @@ export async function ntesCall(subService, params = {}, { timeoutMs = 10_000, re
 
 // ---------- high-level endpoints ----------
 
+/**
+ * Normalize a GetTrainInstance payload. A non-empty AlertMsg that doesn't indicate an
+ * unknown/invalid train is treated as an upstream error (so sweeps can count it),
+ * rather than silently looking like "no active instances".
+ */
+export function parseTrainInstanceResponse(out) {
+  if (Array.isArray(out?.vInstanceList)) return out.vInstanceList;
+  const alert = String(out?.AlertMsg || '').trim();
+  if (alert && !/invalid|not found|no train|not running|no such/i.test(alert)) {
+    throw new Error(`NTES: ${alert}`);
+  }
+  return null;
+}
+
 /** Raw vInstanceList (array) or null if NTES has no instance data for the train. */
 export async function fetchTrainInstance(trainNo, opts) {
   const out = await ntesCall('GetTrainInstance', { trainNo }, opts);
-  return Array.isArray(out?.vInstanceList) ? out.vInstanceList : null;
+  return parseTrainInstanceResponse(out);
 }
 
 /** Raw ShowFullRunJson response. */
@@ -311,6 +339,20 @@ function parseStopTime(value, refDay) {
 }
 
 /**
+ * Parse a finite number from NTES payloads; missing/empty/non-numeric -> null
+ * (avoids JavaScript's Number('') === 0 / Number(null) === 0 coercions).
+ */
+export function parseFiniteNumberOrNull(value) {
+  if (value == null) return null;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value !== 'string') return null;
+  const s = value.trim();
+  if (!s) return null;
+  const n = Number(s);
+  return Number.isFinite(n) ? n : null;
+}
+
+/**
  * Normalize ShowFullRunJson into the compact payload consumed by the train detail panel.
  * Returns { ok: false, error } when NTES has no run data.
  */
@@ -343,7 +385,7 @@ export function normalizeFullRun(raw, nowMs = Date.now()) {
       delayArrMin: parseDelayMinutes(s.DARR),
       delayDepMin: parseDelayMinutes(s.DDEP),
       platform: String(s.PF ?? '').trim(),
-      distKm: Number.isFinite(Number(s.DIST)) ? Number(s.DIST) : null,
+      distKm: parseFiniteNumberOrNull(s.DIST),
       arrived: s.ISA === true,
       departed: s.ISD === true,
       uaArr: Number(s.ETA_UA_FLAG) === 1,
@@ -351,7 +393,6 @@ export function normalizeFullRun(raw, nowMs = Date.now()) {
     });
   }
   if (!coachPosition) coachPosition = fallbackCoach;
-  const delayNum = Number(raw.LDEL);
   const lastUpdateAbsMin =
     parseNtesDateTime(raw.LUPDT, today) ?? parseNtesDateLongTime(raw.LTIME) ?? parseNtesDateLongTime(raw.LASTUPD);
   return {
@@ -367,7 +408,7 @@ export function normalizeFullRun(raw, nowMs = Date.now()) {
       dstName: String(raw.DSTNN || ''),
       status: raw.TRUNST ?? null,
       isPtt: raw.ISPTT === true,
-      delayMin: Number.isFinite(delayNum) ? delayNum : null,
+      delayMin: parseFiniteNumberOrNull(raw.LDEL),
       lastEvent: raw.LEVNT || null,
       lastStationCode: String(raw.LSTN || ''),
       lastStationName: String(raw.LSTNN || ''),
@@ -377,7 +418,7 @@ export function normalizeFullRun(raw, nowMs = Date.now()) {
       nextPointName: String(raw.NSTNN || ''),
       lastUpdateText: String(raw.LUPDFULL || raw.LASTUPD || '').trim(),
       lastUpdateAbsMin,
-      totalDistKm: Number.isFinite(Number(raw.TTLDIST)) ? Number(raw.TTLDIST) : null,
+      totalDistKm: parseFiniteNumberOrNull(raw.TTLDIST),
       coachPosition,
       isArrivedDest: raw.isArrDSTN === true,
       stops,
@@ -427,13 +468,12 @@ export function normalizeSchedule(raw, nowMs = Date.now()) {
     if (stdAbs === null) stdAbs = staAbs;
     if (staAbs === null || stdAbs === null) continue;
     if (stdAbs < staAbs) stdAbs = staAbs;
-    const distNum = Number(s.DIST);
     majors.push({
       code,
       name: String(s.SN || code).trim(),
       staAbs,
       stdAbs,
-      distKm: Number.isFinite(distNum) ? distNum : null,
+      distKm: parseFiniteNumberOrNull(s.DIST),
       wtt: Array.isArray(s.WTTSTNS) ? s.WTTSTNS : [],
     });
   }
@@ -461,13 +501,12 @@ export function normalizeSchedule(raw, nowMs = Date.now()) {
         const wSta = placeAbs(prevAbs, staMin, nextArr);
         let wStd = placeAbs(Math.max(prevAbs, wSta), stdMin, nextArr);
         if (wStd < wSta) wStd = wSta;
-        const distNum = Number(w.DIST);
         rawStops.push({
           code,
           name: String(w.SN || code).trim(),
           staAbs: wSta,
           stdAbs: wStd,
-          distKm: Number.isFinite(distNum) ? distNum : null,
+          distKm: parseFiniteNumberOrNull(w.DIST),
           halt: false,
         });
         prevAbs = wStd;
@@ -493,7 +532,7 @@ export function normalizeSchedule(raw, nowMs = Date.now()) {
   if (prevDepOff < 1) return { ok: false, error: 'NTES schedule has zero duration' };
 
   const lastCode = stops[stops.length - 1][0];
-  const lastDist = Number(raw.TTLDIST);
+  const lastDist = parseFiniteNumberOrNull(raw.TTLDIST);
   return {
     ok: true,
     schedule: {
@@ -504,7 +543,7 @@ export function normalizeSchedule(raw, nowMs = Date.now()) {
       dstCode: String(raw.DSTN || lastCode).toUpperCase(),
       dstName: String(raw.DSTNN || stops[stops.length - 1][1]).trim(),
       originTodMin: ((originAbs % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY,
-      totalDistKm: Number.isFinite(lastDist) ? lastDist : null,
+      totalDistKm: lastDist,
       durationMin: prevDepOff,
       stops,
     },
