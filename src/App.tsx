@@ -15,6 +15,7 @@ import type { BasemapKey, RadarData } from './lib/types';
 const ALL_CATS = [0, 1, 2, 3];
 // MapLibre GL JS is the largest dependency; keep it in its own lazy chunk.
 const MapView = lazy(() => import('./components/MapView').then((m) => ({ default: m.MapView })));
+const GameMode = lazy(() => import('./game/GameMode').then((m) => ({ default: m.GameMode })));
 const DATA_URL = `${import.meta.env.BASE_URL}data/radar.json`;
 
 function resolveStation(engine: RadarEngine, value: string): number | null {
@@ -38,6 +39,13 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [loadNonce, setLoadNonce] = useState(0);
 
+  const [gameMode, setGameMode] = useState<boolean>(() => {
+    try {
+      return new URLSearchParams(window.location.search).get('mode') === 'play';
+    } catch {
+      return false;
+    }
+  });
   const [clockMs, setClockMs] = useState(() => Date.now());
   const [simTime, setSimTime] = useState<number | null>(null);
   const [basemap, setBasemap] = useState<BasemapKey>('dark');
@@ -218,22 +226,29 @@ export default function App() {
   useEffect(() => {
     if (!engine) return;
     const url = new URL(window.location.href);
-    if (selectedTrainId) {
-      url.searchParams.set('train', selectedTrainId);
-      url.searchParams.delete('station');
-    } else if (selectedStationIdx !== null) {
-      const station = engine.stations[selectedStationIdx];
-      url.searchParams.set('station', station ? station[0] : String(selectedStationIdx));
+    if (gameMode) {
+      url.searchParams.set('mode', 'play');
       url.searchParams.delete('train');
+      url.searchParams.delete('station');
     } else {
-      url.searchParams.delete('train');
-      url.searchParams.delete('station');
+      url.searchParams.delete('mode');
+      if (selectedTrainId) {
+        url.searchParams.set('train', selectedTrainId);
+        url.searchParams.delete('station');
+      } else if (selectedStationIdx !== null) {
+        const station = engine.stations[selectedStationIdx];
+        url.searchParams.set('station', station ? station[0] : String(selectedStationIdx));
+        url.searchParams.delete('train');
+      } else {
+        url.searchParams.delete('train');
+        url.searchParams.delete('station');
+      }
     }
     const next = `${url.pathname}${url.search}${url.hash}`;
     if (next !== `${window.location.pathname}${window.location.search}${window.location.hash}`) {
       window.history.replaceState(null, '', next);
     }
-  }, [engine, selectedTrainId, selectedStationIdx]);
+  }, [engine, gameMode, selectedTrainId, selectedStationIdx]);
 
   // ---------- actions ----------
   const handleSelectTrain = useCallback((id: string) => {
@@ -351,6 +366,17 @@ export default function App() {
   return (
     <div className="relative h-full w-full overflow-hidden bg-[#05070d] text-slate-100">
       {engine && viewSnapshot ? (
+        gameMode ? (
+          <Suspense fallback={<div className="absolute inset-0 bg-[#05070d]" />}>
+            <GameMode
+              engine={engine}
+              trafficSnapshot={viewSnapshot}
+              basemap={basemap}
+              onToggleBasemap={handleToggleBasemap}
+              onExit={() => setGameMode(false)}
+            />
+          </Suspense>
+        ) : (
         <>
           <Suspense fallback={<div className="absolute inset-0 bg-[#05070d]" />}>
             <MapView
@@ -378,6 +404,7 @@ export default function App() {
             onSimTime={handleSimTime}
             onSelectTrain={handleSelectTrain}
             onSelectStation={handleSelectStation}
+            onPlayGame={() => setGameMode(true)}
           />
 
           <FiltersPanel
@@ -452,6 +479,7 @@ export default function App() {
             />
           )}
         </>
+        )
       ) : (
         <div
           className="absolute inset-0"

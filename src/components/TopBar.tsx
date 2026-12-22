@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronDown, Clock3, Gauge, History, RotateCcw, X } from 'lucide-react';
+import { ChevronDown, Clock3, Gamepad2, Gauge, History, RotateCcw, X } from 'lucide-react';
 import type { RadarEngine, Snapshot } from '../lib/engine';
 import {
   DAY_MS,
@@ -25,6 +25,7 @@ interface TopBarProps {
   onSimTime: (ms: number | null) => void;
   onSelectTrain: (id: string) => void;
   onSelectStation: (idx: number) => void;
+  onPlayGame?: () => void;
 }
 
 function useMediaQuery(query: string): boolean {
@@ -48,6 +49,7 @@ export function TopBar({
   onSimTime,
   onSelectTrain,
   onSelectStation,
+  onPlayGame,
 }: TopBarProps) {
   const nowMs = simTime ?? clockMs;
   const head = istHeaderClock(nowMs);
@@ -124,6 +126,19 @@ export function TopBar({
               onSelectStation={onSelectStation}
             />
           </div>
+        )}
+
+        {/* Open-World Game launcher */}
+        {onPlayGame && (
+          <button
+            type="button"
+            onClick={onPlayGame}
+            className="glass pointer-events-auto flex h-12 shrink-0 items-center gap-2 rounded-2xl border-emerald-400/35 px-3.5 text-xs font-bold tracking-wide text-emerald-200 transition hover:border-emerald-300/70 hover:bg-emerald-500/20 hover:text-white"
+            title="Launch RailRunner Open-World Locomotive Game"
+          >
+            <Gamepad2 className="h-4 w-4 text-emerald-300" />
+            <span>Play</span>
+          </button>
         )}
 
         {/* Stats + clock */}
