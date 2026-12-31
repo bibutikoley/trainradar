@@ -495,9 +495,15 @@ export class LiveService {
           lastErr = err instanceof Error ? err.message : String(err);
           results.set(no, { error: lastErr, at: Date.now() });
           if (consecutiveErrors >= LIVE_SWEEP_MAX_CONSECUTIVE_ERRORS) {
-            abortAfterErrors = consecutiveErrors;
-            triggerAbort('consecutive-failures');
-          } else if (completed >= LIVE_SWEEP_MIN_SAMPLE && errors / completed >= LIVE_SWEEP_MAX_ERROR_RATE) {
+            if (!aborted) {
+              abortAfterErrors = consecutiveErrors;
+              triggerAbort('consecutive-failures');
+            }
+          } else if (
+            !aborted &&
+            completed >= LIVE_SWEEP_MIN_SAMPLE &&
+            errors / completed >= LIVE_SWEEP_MAX_ERROR_RATE
+          ) {
             triggerAbort('error-rate');
           }
         }

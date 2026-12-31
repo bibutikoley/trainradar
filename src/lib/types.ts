@@ -43,7 +43,7 @@ export interface RadarData {
   trains: RawTrain[];
 }
 
-export type BasemapKey = 'dark' | 'light';
+export type BasemapKey = 'dark' | 'light' | 'satellite';
 
 // ---------- Live NTES feed / API payloads ----------
 
@@ -230,6 +230,91 @@ export interface StationBoardResponse {
   total?: number;
   entries?: StationBoardLiveEntry[];
   error?: string;
+}
+
+// ---------- IRCTC reservation chart / vacant berths ----------
+
+export interface ChartCoach {
+  coachName: string;
+  classCode: string;
+  positionFromEngine: number | null;
+  vacantBerths: number | null;
+}
+
+export interface ChartVacantBerth {
+  coachName: string;
+  classCode: string;
+  berthNumber: number | null;
+  berthCode: string;
+  cabinCoupeNo: string | null;
+  from: string;
+  to: string;
+  splitNo?: number | null;
+}
+
+export interface ChartBerthSegment {
+  occupancy: boolean;
+  from: string;
+  to: string;
+  quota: string;
+}
+
+export interface ChartBerth {
+  berthNo: number | string;
+  berthCode: string;
+  enable: boolean;
+  damaged: boolean;
+  cabinCoupeNo: string | null;
+  status: 'vacant' | 'partial' | 'occupied' | 'disabled';
+  vacantWindows: { from: string; to: string }[];
+  segments: ChartBerthSegment[];
+}
+
+export interface ChartCoachLayout {
+  coachName: string;
+  classCode: string;
+  berths: ChartBerth[];
+}
+
+export interface ChartWarning {
+  scope: 'vacant-berths' | 'layout' | string;
+  classCode?: string;
+  coach?: string;
+  code?: string;
+  message: string;
+}
+
+export interface ReservationChartResponse {
+  ok: boolean;
+  source?: string;
+  error?: string;
+  code?: string;
+  fetchedAt?: number;
+  request?: { trainNo: string; date: string; boardingStation: string; includeLayouts: boolean };
+  trainNo?: string;
+  trainName?: string;
+  from?: string;
+  to?: string;
+  destinationStation?: string;
+  boardingStation?: string;
+  requestedDate?: string;
+  journeyDate?: string;
+  trainStartDate?: string;
+  remote?: string;
+  nextRemote?: string;
+  chartOneDate?: string | null;
+  chartTwoDate?: string | null;
+  chartStatus?: {
+    chartOneFlag: number | null;
+    chartTwoFlag: number | null;
+    messageType: string;
+    chartPrepared: boolean;
+  };
+  coaches?: ChartCoach[];
+  vacantBerths?: ChartVacantBerth[];
+  layouts?: ChartCoachLayout[];
+  warnings?: ChartWarning[];
+  partial?: boolean;
 }
 
 // ---------- Device geolocation (user's own device; not sent to the TrainRadar backend) ----------

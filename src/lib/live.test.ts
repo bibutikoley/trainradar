@@ -3,7 +3,7 @@ import { RadarEngine } from './engine';
 import { IST_OFFSET_MS } from './format';
 import { haversineKm } from './geo';
 import type { DeviceLocationFix } from './types';
-import { deriveTracker, feedIsReady } from './live';
+import { deriveTracker, feedIsReady, radarToNtesStationCode } from './live';
 import type { LiveFeed, LiveFeedTrain, RadarData, RawTrain, StationTuple } from './types';
 
 function istMs(y: number, month: number, d: number, h: number, mi: number): number {
@@ -374,5 +374,14 @@ describe('RadarEngine.withDeviceGps', () => {
     expect(engine.withDeviceGps(timetable, '90002', fixAt(20, 71), at(0, 11, 0))).toBe(timetable);
     const snap = liveSnapshotWithSchedule();
     expect(engine.withDeviceGps(snap, 'nope', fixAt(20, 71), at(0, 11, 15))).toBe(snap);
+  });
+});
+
+describe('radarToNtesStationCode', () => {
+  it('maps offline dataset codes to current NTES/IRCTC codes', () => {
+    expect(radarToNtesStationCode('CSTM')).toBe('CSMT');
+    expect(radarToNtesStationCode('bct')).toBe('MMCT');
+    expect(radarToNtesStationCode('NDLS')).toBe('NDLS');
+    expect(radarToNtesStationCode('')).toBe('');
   });
 });

@@ -113,11 +113,15 @@ describe('selectActiveInstance', () => {
     expect(selectActiveInstance(null, { nowMs: NOW, trainNo: '11040' })).toBeNull();
   });
 
-  it('treats transient NTES alert payloads as upstream errors but invalid-train alerts as empty', () => {
+  it('treats transient NTES alert payloads as upstream errors but per-train alerts as empty', () => {
     expect(parseTrainInstanceResponse({ vInstanceList: [{ trainStatus: 1 }] })).toEqual([{ trainStatus: 1 }]);
     expect(parseTrainInstanceResponse({ AlertMsg: 'Invalid Train Number' })).toBeNull();
+    expect(parseTrainInstanceResponse({ AlertMsg: 'Unable to get details for Train 03284 !!!' })).toBeNull();
+    expect(parseTrainInstanceResponse({ AlertMsg: 'No Record Found' })).toBeNull();
     expect(parseTrainInstanceResponse({})).toBeNull();
     expect(() => parseTrainInstanceResponse({ AlertMsg: 'Temporarily unavailable, try later' })).toThrow(/NTES:/);
+    expect(() => parseTrainInstanceResponse({ AlertMsg: 'Server busy' })).toThrow(/NTES:/);
+    expect(() => parseTrainInstanceResponse({ AlertMsg: 'Session expired, please login again' })).toThrow(/NTES:/);
   });
 });
 

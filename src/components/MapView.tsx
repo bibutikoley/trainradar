@@ -23,7 +23,7 @@ import {
 } from '../lib/engine';
 import { formatDelayMinutes, formatEta } from '../lib/format';
 import { circlePolygon, round } from '../lib/geo';
-import type { DeviceLocationFix } from '../lib/types';
+import type { BasemapKey, DeviceLocationFix } from '../lib/types';
 
 export interface MapApi {
   zoomIn: () => void;
@@ -37,7 +37,7 @@ interface MapViewProps {
   selectedTrain: TrainRuntime | null;
   selectedStationIdx: number | null;
   visibleCats: Set<number>;
-  basemap: 'dark' | 'light';
+  basemap: BasemapKey;
   follow: boolean;
   /** Opt-in device location fix (null when location sharing is off). */
   userFix: DeviceLocationFix | null;
@@ -57,6 +57,9 @@ const INDIA_BOUNDS: [[number, number], [number, number]] = [
   [67.6, 6.2],
   [97.8, 35.9],
 ];
+/** Closer follow camera used for the satellite basemap to show the train's surroundings. */
+const SATELLITE_FOLLOW_ZOOM = 11.8;
+const SATELLITE_FOLLOW_PITCH = 38;
 
 const EMPTY_FC = (): GeoJSON.FeatureCollection => ({ type: 'FeatureCollection', features: [] });
 const EMPTY_LINE = (): GeoJSON.Feature => ({
@@ -153,6 +156,8 @@ export function MapView({
   const userFixRef = useRef<DeviceLocationFix | null>(userFix);
   userFixRef.current = userFix;
   const hadUserFixRef = useRef(false);
+  const basemapRef = useRef<BasemapKey>(basemap);
+  basemapRef.current = basemap;
 
   const removeSelectedMarker = () => {
     markerRef.current?.remove();
@@ -395,6 +400,8 @@ export function MapView({
       zoomOut: () => map.zoomOut({ duration: 260 }),
       resetView: () => {
         onMapDragRef.current();
+        // Reset orientation first so leaving satellite follow doesn't keep the tilt.
+        map.easeTo({ pitch: 0, bearing: 0, duration: 0 });
         map.fitBounds(INDIA_BOUNDS, { padding: initialPadding(), duration: 1100, maxZoom: 6.2 });
       },
     };
@@ -514,11 +521,13 @@ export function MapView({
     if (!selectedTrain) return;
 
     const live = snapshotRef.current?.byId.get(selectedTrain.id);
+    const satellite = basemapRef.current === 'satellite';
     flyHoldRef.current = performance.now() + 1550;
     if (live) {
       map.flyTo({
         center: [live.lon, live.lat],
-        zoom: Math.max(map.getZoom(), 7.3),
+        zoom: Math.max(map.getZoom(), satellite ? SATELLITE_FOLLOW_ZOOM : 7.3),
+        pitch: satellite ? SATELLITE_FOLLOW_PITCH : 0,
         padding: viewPadding(),
         duration: 1400,
         essential: true,
@@ -527,7 +536,8 @@ export function MapView({
       const origin = engine.stations[selectedTrain.sourceStation];
       map.flyTo({
         center: [origin[3], origin[2]],
-        zoom: Math.max(map.getZoom(), 6.4),
+        zoom: Math.max(map.getZoom(), satellite ? SATELLITE_FOLLOW_ZOOM : 6.4),
+        pitch: satellite ? SATELLITE_FOLLOW_PITCH : 0,
         padding: viewPadding(),
         duration: 1400,
         essential: true,
@@ -535,6 +545,30 @@ export function MapView({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedTrain?.id, ready]);
+
+  // ---- basemap switch: satellite follows close with tilt; other maps stay flat ----
+  useEffect(() => {
+    if (!ready) return;
+    const map = mapRef.current;
+    if (!map) return;
+    if (basemap !== 'satellite') {
+      if (map.getPitch() > 0) map.easeTo({ pitch: 0, duration: 600, essential: true });
+      return;
+    }
+    const live = selectedTrain && snapshot ? (snapshot.byId.get(selectedTrain.id) ?? null) : null;
+    if (!live || !follow) return;
+    flyHoldRef.current = performance.now() + 1550;
+    map.easeTo({
+      center: [live.lon, live.lat],
+      zoom: Math.max(map.getZoom(), SATELLITE_FOLLOW_ZOOM),
+      pitch: SATELLITE_FOLLOW_PITCH,
+      padding: viewPadding(),
+      duration: 1100,
+      essential: true,
+    });
+    // Re-run only on basemap/selection/follow changes, not every 1 s snapshot tick.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [basemap, selectedTrain?.id, follow, ready]);
 
   // ---- selection: route & stop geometry ----
   // Re-runs when the selected train's route identity changes (e.g. timetable estimate
@@ -638,7 +672,13 @@ export function MapView({
     markerElRef.current?.style.setProperty('--sm-color', selectedTrain.catColor);
 
     if (follow && performance.now() >= flyHoldRef.current) {
-      map.easeTo({ center: [live.lon, live.lat], padding: viewPadding(), duration: 940, essential: true });
+      map.easeTo({
+        center: [live.lon, live.lat],
+        padding: viewPadding(),
+        pitch: basemap === 'satellite' ? SATELLITE_FOLLOW_PITCH : 0,
+        duration: 940,
+        essential: true,
+      });
     }
   }, [snapshot, selectedTrain, follow, ready, basemap, engine]);
 

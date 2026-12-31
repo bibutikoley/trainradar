@@ -1,5 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CategoryStrip, FiltersPanel } from './components/FiltersPanel';
+import { ChartPanel } from './components/ChartPanel';
 import { LoadingScreen } from './components/LoadingScreen';
 import { MapControls } from './components/MapControls';
 import type { MapApi } from './components/MapView';
@@ -9,7 +10,7 @@ import { TopBar } from './components/TopBar';
 import { TrainPanel } from './components/TrainPanel';
 import { RadarEngine } from './lib/engine';
 import { useDeviceLocation, useLiveFeed, useLiveSchedules } from './lib/hooks';
-import { deriveTracker, feedIsReady } from './lib/live';
+import { deriveTracker, feedIsReady, radarToNtesStationCode } from './lib/live';
 import type { BasemapKey, RadarData } from './lib/types';
 
 const ALL_CATS = [0, 1, 2, 3];
@@ -44,6 +45,7 @@ export default function App() {
   const [visibleCats, setVisibleCats] = useState<Set<number>>(() => new Set(ALL_CATS));
   const [selectedTrainId, setSelectedTrainId] = useState<string | null>(null);
   const [selectedStationIdx, setSelectedStationIdx] = useState<number | null>(null);
+  const [chartOpen, setChartOpen] = useState(false);
   const [follow, setFollow] = useState(true);
 
   const mapApiRef = useRef<MapApi | null>(null);
@@ -272,10 +274,7 @@ export default function App() {
   }, []);
   const handleShowAllCats = useCallback(() => setVisibleCats(new Set(ALL_CATS)), []);
   const handleSimTime = useCallback((ms: number | null) => setSimTime(ms), []);
-  const handleToggleBasemap = useCallback(
-    () => setBasemap((b) => (b === 'dark' ? 'light' : 'dark')),
-    [],
-  );
+  const handleSelectBasemap = useCallback((next: BasemapKey) => setBasemap(next), []);
 
   const handleZoomIn = useCallback(() => mapApiRef.current?.zoomIn(), []);
   const handleZoomOut = useCallback(() => mapApiRef.current?.zoomOut(), []);
@@ -313,6 +312,20 @@ export default function App() {
     setGpsTrainId(null);
     setNearbyOpen(false);
   }, [stopLocation]);
+  const openChart = useCallback(() => setChartOpen(true), []);
+  const closeChart = useCallback(() => setChartOpen(false), []);
+  const chartDefaults = useMemo(() => {
+    let boarding = '';
+    if (selectedTrainId && engine) {
+      const t = engine.byId.get(selectedTrainId);
+      if (t) boarding = radarToNtesStationCode(engine.stations[t.sourceStation]?.[0] ?? '');
+    } else if (selectedStationIdx !== null && engine) {
+      boarding = radarToNtesStationCode(engine.stations[selectedStationIdx]?.[0] ?? '');
+    }
+    const startDate =
+      selectedTrainId && viewSnapshot ? viewSnapshot.byId.get(selectedTrainId)?.live?.startDate : undefined;
+    return { trainNo: selectedTrainId ?? '', boarding, startDate };
+  }, [selectedTrainId, selectedStationIdx, engine, viewSnapshot]);
 
   const handleRetry = useCallback(() => {
     setEngine(null);
@@ -378,6 +391,7 @@ export default function App() {
             onSimTime={handleSimTime}
             onSelectTrain={handleSelectTrain}
             onSelectStation={handleSelectStation}
+            onOpenChart={openChart}
           />
 
           <FiltersPanel
@@ -398,7 +412,7 @@ export default function App() {
             locationStatus={locStatus}
             locationActive={Boolean(userFix)}
             onLocate={handleLocate}
-            onToggleBasemap={handleToggleBasemap}
+            onSelectBasemap={handleSelectBasemap}
             onZoomIn={handleZoomIn}
             onZoomOut={handleZoomOut}
             onReset={handleResetView}
@@ -449,6 +463,17 @@ export default function App() {
               simulated={simTime !== null}
               onClose={handleClosePanels}
               onSelectTrain={handleSelectTrain}
+            />
+          )}
+
+          {chartOpen && (
+            <ChartPanel
+              engine={engine}
+              schedules={scheduleMap}
+              defaultTrainNo={chartDefaults.trainNo}
+              defaultBoarding={chartDefaults.boarding}
+              defaultStartDate={chartDefaults.startDate}
+              onClose={closeChart}
             />
           )}
         </>

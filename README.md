@@ -15,7 +15,7 @@
   <img alt="Vite 8" src="https://img.shields.io/badge/Vite-8-646cff?style=for-the-badge&logo=vite&logoColor=white" />
   <img alt="TypeScript 7" src="https://img.shields.io/badge/TypeScript-7-3178c6?style=for-the-badge&logo=typescript&logoColor=white" />
   <img alt="MapLibre GL JS 6" src="https://img.shields.io/badge/MapLibre-GL%20JS%206-38bdf8?style=for-the-badge" />
-  <img alt="101 tests passing" src="https://img.shields.io/badge/tests-101%20passing-22c55e?style=for-the-badge&logo=vitest&logoColor=white" />
+  <img alt="138 tests passing" src="https://img.shields.io/badge/tests-138%20passing-22c55e?style=for-the-badge&logo=vitest&logoColor=white" />
 </p>
 
 > [!WARNING]
@@ -39,10 +39,11 @@ Most train sites show a text status or a stale timetable. TrainRadar puts **ever
 - 🚆 **Official current NTES routes, schedules & names** — live trains use NTES's own timetable (major halts + WTT points) and identity, not the older open dataset, so renamed stations and current schedules are handled accurately.
 - 📋 **Rich train detail** — NTES delay, last reported station & age, expected next stop, journey progress, next platform, full coach order, NTES update notes, and a stop timeline with NTES actual/expected times and delay badges.
 - 🏙️ **Live NTES station boards** — next 4 hours of arrivals & departures with expected times, platforms, delays, cancellations, diverted flags, at-platform state, and “NTES only” local trains/specials not in the timetable dataset.
+- 🎫 **Reservation chart & vacant berths** — open the **Chart** panel (clipboard icon in the header) for any train/date/boarding station: IRCTC Online Charts coach composition, whole-journey vacancy counts, segment-wise vacant berths (free `from → to`), and a colour-coded berth layout showing each berth's occupied/vacant segments, quota and where passengers board and de-board (no passenger names). Prepared charts only — roughly 4–5 h before departure and final ~30 min before, not live availability.
 - 🔍 **Search that finds live trains** — by number, name (including official NTES live names), station or code; running trains and live matches rank first.
 - 📍 **My location & onboard GPS (opt-in)** — see your blue dot with accuracy circle, nearest running trains & stations, and use your device’s GPS as the actual live position of the train you are travelling on. Coordinates are not sent to the TrainRadar backend; basemap tiles are still requested from Esri (see below).
 - ⏳ **Time travel (`SIM`)** — jump to any IST date & time or nudge ±1h / ±6h to replay the published open timetable, clearly labelled as simulation.
-- 🎥 **Follow mode, fleet layers, deep links, dark/light basemaps, responsive mobile sheet** — `?train=12951` and `?station=NDLS` links are shareable.
+- 🎥 **Follow mode, fleet layers, deep links, night/day/satellite basemaps, responsive mobile sheet** — switching to **Satellite** zooms close to the selected live train with a tilted perspective so you can watch the countryside/station surroundings go by; `?train=12951` and `?station=NDLS` links are shareable.
 
 ## 📸 Screenshots
 
@@ -80,7 +81,7 @@ npm run build && npm start   # → http://127.0.0.1:4173
 | `npm run build` | Type-check (`tsc --noEmit`) + production build to `dist/` |
 | `npm start` | Standalone Node server (`server.mjs`): serves `dist/` **and** the live API on `:4173` |
 | `npm run preview` | Vite preview on `:4173` with the live API middleware |
-| `npm test` | Vitest suite — IST maths, datetime validation, timetable engine, NTES parsers, cache/staleness/sweep handling, API CORS/validation/rate limits, live interpolation, boards, search (101 tests) |
+| `npm test` | Vitest suite — IST maths, datetime validation, timetable engine, NTES parsers, cache/staleness/sweep handling, API CORS/validation/rate limits, IRCTC chart parsing/lazy layouts/diagrams, live interpolation, boards, search (138 tests) |
 | `npm run data` | Rebuild `public/data/radar.json` from the open timetable dataset (needs network) |
 
 > **First run:** the live service starts with a full NTES fleet sweep (~40 s) and prefetches current schedules for active trains. Until the live fleet is ready the UI shows a clearly labelled timetable estimate; if schedule prefetch yields nothing, live mode falls back to route-verified timetable routes after a short bounded wait instead of waiting indefinitely. Subsequent runs load `.cache/` instantly (flagged stale once older than 4 minutes until a fresh sweep completes).
@@ -137,6 +138,7 @@ flowchart LR
 | `GET /api/schedules` | Current NTES schedules for active trains |
 | `GET /api/train/:no?startDate=DD-Mon-YYYY` | Normalized NTES full-run detail for a train |
 | `GET /api/station/:code?hours=4&name=...` | Normalized NTES live station board |
+| `GET /api/chart/:trainNo?date=YYYY-MM-DD&boarding=CODE` | IRCTC reservation chart: coach composition and segment vacancies; add `&layouts=1` to also fetch every coach's berth layout (off by default — it fans out one upstream call per coach) |
 | `GET /api/health` | Readiness/degraded status, sweep & schedule-cache stats (no filesystem paths or raw errors) |
 
 ## ⚡ Accuracy: what is live and what is estimated
@@ -148,6 +150,7 @@ flowchart LR
 - **Delays:** NTES-reported delay; when the fleet position text omits a delay suffix — or the cached value is unknown — it is treated as unknown rather than “on time”, and the selected-train panel fills in the official NTES `LDEL` delay. For interpolation and minor-stop timeline shifts an unknown fleet delay is treated as no-delay until NTES run detail (`LDEL`) is available.
 - **Stop timelines:** NTES actual/expected times and delay badges on NTES halts; minor WTT points show the current NTES schedule shifted by the interpolated delay.
 - **Station boards:** NTES expected times (schedule + NTES delay), platforms, coach order, cancellation/divert flags; falls back to a labelled timetable estimate if NTES has no board for a code.
+- **Reservation charts / vacant berths:** IRCTC’s public Online Charts service (the same data as the IRCTC “Reservation Chart” page). Charts are prepared only a few hours before departure (first chart ~4–5 h before, final ~30 min before); “whole-journey vacant” counts come from the coach composition, while segment-wise vacancies and berth layouts come from the prepared chart and are **not live bookable availability**. Berth segments list station codes, quota codes and occupied/vacant windows — passenger names are never fetched. IRCTC’s Akamai edge holds plain HTTP clients (no answer until timeout) and blocks many cloud/datacenter IPs. The backend therefore uses the Node browser-fingerprint transport (`node-awesome-tls` / bogdanfinn `tls-client`, in-process, no extra runtime): it sends a real Chrome/Safari/Firefox TLS/HTTP2 profile, automatically loads the public `/online-charts/` page once to bootstrap fresh Akamai cookies (no manual `IRCTC_COOKIE` needed), refreshes them automatically on 401/403, and cycles profiles with pacing and retries on held requests; renewed cookies are kept in memory. `IRCTC_COOKIE` remains an optional override. Its native library is downloaded once on first use; if it is unavailable the client falls back to plain fetch (works only where Akamai does not hold the connection). Coach berth layouts are fetched lazily for the selected coach to keep chart loading fast and gentle on IRCTC; callers that really want every coach's layout must opt in with `layouts=1`. The native-fetch fallback also bootstraps/refreshes cookies from the public page. If IRCTC fails or blocks an individual class/coach request, the response keeps the rest of the chart and carries `partial` + `warnings` so the UI can flag incomplete counts instead of showing a misleading zero.
 - **Diverted trains** reporting outside their scheduled WTT route are omitted (~2% of the live set) because their diverted path geometry is unavailable.
 - **Open dataset caveat:** the open timetable dataset is stale in places and has some mismatched number→route pairings — which is exactly why live mode uses NTES identity/schedules and only uses the open dataset for station coordinates, search, offline/SIM mode and fallback.
 - **NTES endpoint:** public but undocumented mobile API (reverse-engineered mobile-client envelope constants, not credentials; endpoint/User-Agent overridable via `NTES_ENDPOINT`/`NTES_USER_AGENT`). Failed requests are retried, full sweeps have a deadline, a consecutive-failure/error-rate circuit breaker with exponential backoff, and the last good state is kept and flagged stale if upstream fails.
@@ -159,6 +162,9 @@ server/
   ntes.mjs           NTES/CRIS client, AES envelope, parsers & normalizers
   live-service.mjs   fleet sweep, schedule prefetch, caches, API data layer
   api.mjs            /api/* routes (validation, rate limits, gzip, CORS/OPTIONS)
+  irctc-charts.mjs   IRCTC Online Charts client (composition, vacant berths, lazy layouts)
+  irctc-transport.mjs  Node browser-fingerprint transport (node-awesome-tls, paced retries, cookies)
+  irctc-charts.test.mjs  chart parsing/normalization/cache/fallback tests
   api.test.mjs       API CORS/validation/error tests
   vite-plugin.mjs    mounts API in Vite dev/preview
   ntes.test.mjs      parser/normalizer tests
@@ -168,7 +174,7 @@ src/
   lib/engine.ts      timetable + live route engine (event-anchored interpolation)
   lib/hooks.ts       live feed, schedules, train run & station board hooks
   lib/live.ts        live/estimate/sim mode derivation + station aliases
-  components/        MapView (MapLibre), TopBar, TrainPanel, StationPanel, SearchBox, …
+  components/        MapView (MapLibre), ChartPanel (reservation chart), TopBar, TrainPanel, StationPanel, SearchBox, …
   lib/engine.test.ts / live.test.ts / format.test.ts
 public/data/radar.json   open timetable dataset (5,083 trains, 8,697 stations)
 scripts/build-data.mjs   rebuilds radar.json from open data
@@ -176,7 +182,7 @@ scripts/build-data.mjs   rebuilds radar.json from open data
 
 ## 🛠️ Tech stack
 
-React 19 · TypeScript 7 · Vite 8 · Tailwind CSS v4 · MapLibre GL JS 6 (Esri Canvas basemaps) · lucide-react · Fontsource variable fonts (Inter, Space Grotesk, JetBrains Mono) · Vitest 5 · Node.js ESM backend (no framework, no database, no API keys).
+React 19 · TypeScript 7 · Vite 8 · Tailwind CSS v4 · MapLibre GL JS 6 (Esri Canvas basemaps) · lucide-react · Fontsource variable fonts (Inter, Space Grotesk, JetBrains Mono) · Vitest 5 · Node.js ESM backend (no framework, no database, no API keys) · `node-awesome-tls` (in-process browser TLS/HTTP2 profiles) for IRCTC’s Akamai edge.
 
 ## 🌐 Deployment & configuration
 
@@ -186,7 +192,7 @@ The SPA can also be hosted separately from the backend:
 
 - **`VITE_API_BASE`** — backend origin for `/api/*` calls, e.g. `https://api.example.com` (default empty = same-origin relative `/api/*`). Cross-origin browser access is **off by default**; enable it on the backend with `CORS_ORIGINS` (comma-separated origins, or `*` for any). `OPTIONS` preflight is handled.
 - **`VITE_BASE_PATH`** — public base path for subpath hosts such as GitHub Pages project sites, e.g. `/trainradar/` (default `/`). Vite rewrites asset/favicon URLs accordingly, and `server.mjs` honors the same `VITE_BASE_PATH`/`BASE_PATH` env (or `.env`) when serving `dist/`.
-- **`CORS_ORIGINS`, rate limits & upstream caps** — per-IP (`API_RATE_LIMIT_PER_MIN`, `API_UPSTREAM_RATE_LIMIT_PER_MIN`), global (`API_GLOBAL_RATE_LIMIT_PER_MIN`) and concurrent upstream caps (`API_UPSTREAM_CONCURRENCY`) protect the backend/NTES from abuse; set `TRUST_PROXY=1` behind a reverse proxy so `X-Forwarded-For` is used. Responses are gzip-compressed in production, and `/api/health` no longer exposes filesystem paths or raw errors.
+- **`CORS_ORIGINS`, rate limits & upstream caps** — per-IP (`API_RATE_LIMIT_PER_MIN`, `API_UPSTREAM_RATE_LIMIT_PER_MIN`), global (`API_GLOBAL_RATE_LIMIT_PER_MIN`) and concurrent upstream caps (`API_UPSTREAM_CONCURRENCY`) protect the backend/NTES from abuse; set `TRUST_PROXY=1` behind a reverse proxy so `X-Forwarded-For` is used. Responses are gzip-compressed in production, and `/api/health` no longer exposes filesystem paths or raw errors. IRCTC chart requests share the upstream caps; `IRCTC_CHARTS_BASE_URL`, `IRCTC_BOOTSTRAP_URL`, `IRCTC_TIMEOUT_MS`, `IRCTC_ATTEMPT_TIMEOUT_MS`, `IRCTC_PACING_MS`, `IRCTC_MAX_ATTEMPTS` and `IRCTC_TRANSPORT` (`auto` | `tls` | `native`) tune the chart client, and `IRCTC_COOKIE` is an optional override. Cookies are dynamic by default: the transport bootstraps them from the public `/online-charts/` page and refreshes them automatically on 401/403, keeping renewed values in memory. The browser-fingerprint transport is an npm dependency (`node-awesome-tls`); its native TLS library is downloaded once on first use, and without it the client falls back to native fetch (which still bootstraps and refreshes page cookies). IRCTC holds plain HTTP clients and blocks many cloud/datacenter IPs — run locally/residentially for charts.
 - The timetable dataset (`public/data/radar.json`) is copied into the static build, so the frontend still works without the backend and falls back to a labelled timetable estimate.
 
 `.env.example` documents both client and server variables (`.env` is loaded by `npm run dev`/`preview` and `server.mjs`; shell env wins). The API is unauthenticated and read-only; for public internet exposure, put it behind a reverse proxy/CDN with caching and additional rate limiting to protect the upstream NTES endpoint.
@@ -202,8 +208,9 @@ The app aggregates data from third-party and official public sources and estimat
 ## 🗺️ Data & attribution
 
 - **Live running status, schedules, station boards:** Indian Railways **NTES / CRIS** (`enquiry.indianrail.gov.in`) via its public mobile endpoint — the official source behind IRCTC's live running status. (The NTES/CRIS endpoint is used directly.)
+- **Reservation charts / vacant berths:** IRCTC **Online Charts** (`www.irctc.co.in/online-charts`) public reservation-chart service (coach composition, vacant berths, berth occupancy segments; no passenger personal data).
 - **Offline timetable & station coordinates:** Indian Railway Data (`prasenjit-27/Indian-Railway-Data`, MIT), derived from DataMeet open Indian Railways datasets.
-- **Basemap:** Esri Canvas `World_Dark_Gray_Base` / `World_Light_Gray_Base` with label overlays — © Esri, HERE, Garmin, © OpenStreetMap contributors.
+- **Basemap:** Esri Canvas `World_Dark_Gray_Base` / `World_Light_Gray_Base` with label overlays, and Esri `World_Imagery` satellite with `World_Boundaries_and_Places` labels — © Esri, HERE, Garmin, Maxar, Earthstar Geographics, © OpenStreetMap contributors. Satellite follow zoom/tilt is an approximate view around the interpolated train position, not a live camera.
 
 No API keys, accounts or paid feeds are required.
 

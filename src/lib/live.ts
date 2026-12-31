@@ -18,6 +18,12 @@ export const RADAR_TO_NTES_STATION: Record<string, string> = Object.fromEntries(
   Object.entries(NTES_TO_RADAR_STATION).map(([ntes, radar]) => [radar, ntes]),
 );
 
+/** Convert an offline-dataset station code to the current NTES/IRCTC code. */
+export function radarToNtesStationCode(code: string): string {
+  const upper = String(code || '').trim().toUpperCase();
+  return RADAR_TO_NTES_STATION[upper] ?? upper;
+}
+
 export type TrackerMode = 'live' | 'syncing' | 'estimate' | 'sim';
 
 export interface TrackerStatus {

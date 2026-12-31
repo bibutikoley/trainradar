@@ -248,14 +248,22 @@ export async function ntesCall(subService, params = {}, { timeoutMs = 10_000, re
 // ---------- high-level endpoints ----------
 
 /**
- * Normalize a GetTrainInstance payload. A non-empty AlertMsg that doesn't indicate an
- * unknown/invalid train is treated as an upstream error (so sweeps can count it),
- * rather than silently looking like "no active instances".
+ * Normalize a GetTrainInstance payload. Per-train replies such as
+ * "Unable to get details for Train 03284 !!!" or "Invalid Train Number" are normal
+ * "no data for this train" responses -> null, so the sweep continues. Only known
+ * per-train alerts are swallowed; any other alert is treated as a systemic/upstream
+ * error so the sweep's circuit breaker can react instead of silently returning
+ * an empty fleet.
  */
 export function parseTrainInstanceResponse(out) {
   if (Array.isArray(out?.vInstanceList)) return out.vInstanceList;
   const alert = String(out?.AlertMsg || '').trim();
-  if (alert && !/invalid|not found|no train|not running|no such/i.test(alert)) {
+  if (
+    alert &&
+    !/invalid|not found|no train|not running|no such|unable to get details|could not find|does not exist|no data|no record/i.test(
+      alert,
+    )
+  ) {
     throw new Error(`NTES: ${alert}`);
   }
   return null;

@@ -25,10 +25,15 @@ export interface BasemapConfig {
 const esri = (service: string) => [
   `https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/${service}/MapServer/tile/{z}/{y}/{x}`,
 ];
+const esriService = (servicePath: string) => [
+  `https://server.arcgisonline.com/ArcGIS/rest/services/${servicePath}/MapServer/tile/{z}/{y}/{x}`,
+];
 
 /**
- * Esri "Canvas" gray basemaps: free, keyless raster tiles that work without an API key
- * under the Esri basemap attribution, tuned into night/day radar skins with raster paint props.
+ * Esri raster basemaps: free, keyless tiles that work without an API key under the Esri
+ * basemap attribution. Night/day use Canvas gray tiles tuned with raster paint props;
+ * satellite uses World Imagery plus the boundaries/places reference overlay so the
+ * surroundings are visible when following a train.
  */
 export const BASEMAPS: Record<BasemapKey, BasemapConfig> = {
   dark: {
@@ -54,5 +59,17 @@ export const BASEMAPS: Record<BasemapKey, BasemapConfig> = {
     overlayBrightnessMax: 0.9,
     doneColor: '#0b1220',
     glowOpacity: 0.12,
+  },
+  satellite: {
+    key: 'satellite',
+    label: 'Satellite',
+    isDark: true,
+    tiles: esriService('World_Imagery'),
+    overlayTiles: esriService('Reference/World_Boundaries_and_Places'),
+    maxzoom: 19,
+    raster: { brightnessMax: 1, contrast: 0.02, saturation: 0, hueRotate: 0 },
+    overlayBrightnessMax: 1,
+    doneColor: '#ffffff',
+    glowOpacity: 0.22,
   },
 };

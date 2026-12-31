@@ -1,4 +1,10 @@
-import type { LiveFeed, LiveSchedulesResponse, StationBoardResponse, TrainRunResponse } from './types';
+import type {
+  LiveFeed,
+  LiveSchedulesResponse,
+  ReservationChartResponse,
+  StationBoardResponse,
+  TrainRunResponse,
+} from './types';
 
 // VITE_API_BASE points the SPA at a separately hosted backend (e.g. https://api.example.com).
 // Empty keeps same-origin relative /api/... requests for dev, preview and server.mjs.
@@ -49,4 +55,34 @@ export function fetchStationBoard(
   const q = new URLSearchParams({ hours: String(hours) });
   if (name) q.set('name', name);
   return getJson<StationBoardResponse>(`${API_BASE}/api/station/${encodeURIComponent(code)}?${q.toString()}`, signal);
+}
+
+export function fetchReservationChart(
+  trainNo: string,
+  date: string,
+  boarding: string,
+  signal?: AbortSignal,
+  includeLayouts = false,
+): Promise<ReservationChartResponse> {
+  const q = new URLSearchParams({ date, boarding, layouts: includeLayouts ? '1' : '0' });
+  return getJson<ReservationChartResponse>(
+    `${API_BASE}/api/chart/${encodeURIComponent(trainNo)}?${q.toString()}`,
+    signal,
+  );
+}
+
+export function fetchCoachLayout(
+  trainNo: string,
+  date: string,
+  boarding: string,
+  coach: string,
+  classCode: string | undefined,
+  signal?: AbortSignal,
+): Promise<ReservationChartResponse> {
+  const q = new URLSearchParams({ date, boarding, coach });
+  if (classCode) q.set('cls', classCode);
+  return getJson<ReservationChartResponse>(
+    `${API_BASE}/api/chart/${encodeURIComponent(trainNo)}?${q.toString()}`,
+    signal,
+  );
 }

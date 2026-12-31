@@ -1,5 +1,6 @@
 import { promisify } from 'node:util';
 import { gzip } from 'node:zlib';
+import { ChartError, createChartService, validateChartRequest } from './irctc-charts.mjs';
 import { NTES_SOURCE } from './ntes.mjs';
 
 const gzipAsync = promisify(gzip);
@@ -152,6 +153,7 @@ export function createApiHandler(service, options = {}) {
     1,
     256,
   );
+  const chartService = options.chartService || createChartService();
   let upstreamInFlight = 0;
 
   const clientIp = (req) => {
@@ -190,7 +192,8 @@ export function createApiHandler(service, options = {}) {
       return true;
     }
 
-    const isUpstreamRoute = pathname.startsWith('/api/train/') || pathname.startsWith('/api/station/');
+    const isUpstreamRoute =
+      pathname.startsWith('/api/train/') || pathname.startsWith('/api/station/') || pathname.startsWith('/api/chart/');
     if (pathname !== '/api/health') {
       const limit = rateCheck(clientIp(req), isUpstreamRoute);
       if (!limit.allowed) {
@@ -248,6 +251,66 @@ export function createApiHandler(service, options = {}) {
           upstreamInFlight -= 1;
         }
         await sendJson(req, res, statusForServiceError(data), data, { corsOrigin });
+        return true;
+      }
+
+      const chartMatch = /^\/api\/chart\/([^/]+)$/.exec(pathname);
+      if (chartMatch) {
+        const trainNo = decodeParam(chartMatch[1]);
+        let clean;
+        try {
+          clean = validateChartRequest({
+            trainNo,
+            date: url.searchParams.get('date') || undefined,
+            boardingStation: url.searchParams.get('boarding') || '',
+          });
+        } catch (err) {
+          const message = err instanceof ChartError ? err.message : 'Invalid chart request';
+          await sendJson(req, res, 400, { ok: false, source: 'IRCTC Online Charts', error: message }, { corsOrigin });
+          return true;
+        }
+        if (upstreamInFlight >= maxUpstreamConcurrent) {
+          res.setHeader('Retry-After', '1');
+          await sendJson(req, res, 503, { ok: false, error: 'Server busy; try again shortly' }, { corsOrigin });
+          return true;
+        }
+        upstreamInFlight += 1;
+        try {
+          const coach = url.searchParams.get('coach');
+          const chart = coach
+            ? await chartService.getCoachLayout({
+                ...clean,
+                coach,
+                classCode: url.searchParams.get('cls') || undefined,
+              })
+            : await chartService.getChart({
+                ...clean,
+                // Loading every coach's layout is a large upstream fan-out; keep it opt-in.
+                includeLayouts: url.searchParams.get('layouts') === '1',
+              });
+          await sendJson(req, res, 200, { ok: true, ...chart }, { corsOrigin });
+        } catch (err) {
+          if (err instanceof ChartError) {
+            await sendJson(
+              req,
+              res,
+              err.statusCode,
+              { ok: false, source: 'IRCTC Online Charts', error: err.message, code: err.code },
+              { corsOrigin },
+            );
+          } else {
+            console.error('[api] chart request failed:', err);
+            await sendJson(
+              req,
+              res,
+              502,
+              { ok: false, source: 'IRCTC Online Charts', error: 'IRCTC chart request failed' },
+              { corsOrigin },
+            );
+          }
+        } finally {
+          upstreamInFlight -= 1;
+        }
         return true;
       }
 

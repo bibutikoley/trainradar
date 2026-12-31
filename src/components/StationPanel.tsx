@@ -76,7 +76,7 @@ export function StationPanel({ engine, stationIdx, snapshot, simulated, onClose,
 
   return (
     <aside
-      className="drawer-shell glass animate-panel-in pointer-events-auto fixed inset-x-0 bottom-0 z-40 flex max-h-[68vh] flex-col overflow-hidden rounded-t-3xl lg:inset-x-auto lg:bottom-3 lg:right-4 lg:top-[80px] lg:max-h-none lg:w-[406px] lg:rounded-2xl"
+      className="drawer-shell glass animate-panel-in pointer-events-auto fixed inset-x-0 bottom-0 z-40 flex max-h-[68vh] flex-col overflow-x-hidden overflow-y-auto overscroll-contain rounded-t-3xl lg:inset-x-auto lg:bottom-3 lg:right-4 lg:top-[80px] lg:max-h-none lg:w-[406px] lg:overflow-hidden lg:rounded-2xl"
       aria-label={`Station ${prettyStation(station[1])} board`}
     >
       <div className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-white/15 lg:hidden" />
@@ -148,8 +148,8 @@ export function StationPanel({ engine, stationIdx, snapshot, simulated, onClose,
         </div>
       </div>
 
-      {/* ---------- Board ---------- */}
-      <div className="panel-scroll relative min-h-0 flex-1 overflow-y-auto border-t border-white/[0.07]">
+      {/* ---------- Board (mobile: whole sheet scrolls) ---------- */}
+      <div className="panel-scroll relative min-h-0 flex-none border-t border-white/[0.07] lg:flex-1 lg:overflow-y-auto">
         <div className="sticky top-0 z-10 flex items-center justify-between gap-2 border-b border-white/[0.06] bg-[#0b101d]/92 px-4 py-2 backdrop-blur-md lg:px-5">
           <span className="flex min-w-0 items-center gap-1.5 text-[9px] font-semibold uppercase tracking-[0.18em] text-white/40">
             {liveOk ? (

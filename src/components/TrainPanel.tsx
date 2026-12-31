@@ -1,5 +1,5 @@
-import { memo, useEffect, useRef, type RefObject } from 'react';
-import { ArrowRight, Compass, Crosshair, Info, Moon, Radio, TrainFront, X } from 'lucide-react';
+import { memo, useEffect, useRef, useState, type RefObject } from 'react';
+import { ArrowRight, ChevronDown, Compass, Crosshair, Info, Moon, Radio, TrainFront, X } from 'lucide-react';
 import { CATEGORIES } from '../lib/categories';
 import type { LiveRoute, LiveTrain, RadarEngine, Snapshot, TrainRuntime } from '../lib/engine';
 import {
@@ -108,17 +108,32 @@ export function TrainPanel({
     : 0;
   const haltedIdx = live && live.phase === 'halted' ? live.segIndex : null;
   const nextIdx = live ? live.nextIdx : -1;
+  const [expandedSegments, setExpandedSegments] = useState<Set<number>>(() => new Set());
+  const togglePassingSegment = (index: number) => {
+    setExpandedSegments((prev) => {
+      const next = new Set(prev);
+      if (next.has(index)) next.delete(index);
+      else next.add(index);
+      return next;
+    });
+  };
   const focusIdx = live ? (live.phase === 'halted' ? live.segIndex : live.nextIdx) : 0;
 
   // Scroll the timeline to the live position whenever the selected train or its next stop changes.
+  const asideRef = useRef<HTMLElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const targetRef = useRef<HTMLLIElement | null>(null);
   useEffect(() => {
     const raf = requestAnimationFrame(() => {
-      const c = scrollRef.current;
       const t = targetRef.current;
-      if (!c || !t) return;
-      c.scrollTop = Math.max(0, t.offsetTop - c.clientHeight * 0.34);
+      if (!t) return;
+      // On mobile the whole bottom sheet scrolls; on desktop only the timeline does.
+      const desktop = window.matchMedia('(min-width: 1024px)').matches;
+      const container = desktop ? scrollRef.current : asideRef.current;
+      if (!container) return;
+      const rect = t.getBoundingClientRect();
+      const box = container.getBoundingClientRect();
+      container.scrollTop += rect.top - box.top - container.clientHeight * 0.34;
     });
     return () => cancelAnimationFrame(raf);
   }, [train.id, focusIdx]);
@@ -228,7 +243,8 @@ export function TrainPanel({
 
   return (
     <aside
-      className="drawer-shell glass animate-panel-in pointer-events-auto fixed inset-x-0 bottom-0 z-40 flex max-h-[68vh] flex-col overflow-hidden rounded-t-3xl lg:inset-x-auto lg:bottom-3 lg:right-4 lg:top-[80px] lg:max-h-none lg:w-[406px] lg:rounded-2xl"
+      ref={asideRef}
+      className="drawer-shell glass animate-panel-in pointer-events-auto fixed inset-x-0 bottom-0 z-40 flex max-h-[68vh] flex-col overflow-x-hidden overflow-y-auto overscroll-contain rounded-t-3xl lg:inset-x-auto lg:bottom-3 lg:right-4 lg:top-[80px] lg:max-h-none lg:w-[406px] lg:overflow-hidden lg:rounded-2xl"
       aria-label={`Train ${train.id} ${headerName}`}
     >
       <div className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-white/15 lg:hidden" />
@@ -610,10 +626,10 @@ export function TrainPanel({
         )}
       </div>
 
-      {/* ---------- Scrollable timeline ---------- */}
+      {/* ---------- Scrollable timeline (mobile: whole sheet scrolls) ---------- */}
       <div
         ref={scrollRef}
-        className="panel-scroll relative min-h-0 flex-1 overflow-y-auto border-t border-white/[0.07]"
+        className="panel-scroll relative min-h-0 flex-none border-t border-white/[0.07] lg:flex-1 lg:overflow-y-auto"
       >
         <div className="sticky top-0 z-10 flex items-center justify-between gap-2 border-b border-white/[0.06] bg-[#0b101d]/92 px-4 py-2 backdrop-blur-md lg:px-5">
           <span className="flex min-w-0 items-center gap-1.5 text-[9px] font-semibold uppercase tracking-[0.18em] text-white/40">
@@ -649,6 +665,8 @@ export function TrainPanel({
             targetRef={targetRef}
             runStops={run?.stops ?? null}
             currentDelayMin={currentDelayMin}
+            expandedSegments={expandedSegments}
+            onTogglePassingSegment={togglePassingSegment}
             onSelectStation={onSelectStation}
           />
         ) : (
@@ -725,6 +743,8 @@ interface LiveTimelineProps {
   targetRef: RefObject<HTMLLIElement | null>;
   runStops: NtesRunStop[] | null;
   currentDelayMin: number;
+  expandedSegments: Set<number>;
+  onTogglePassingSegment: (index: number) => void;
   onSelectStation: (stationIdx: number) => void;
 }
 
@@ -761,12 +781,24 @@ const LiveRouteTimeline = memo(function LiveRouteTimeline({
   targetRef,
   runStops,
   currentDelayMin,
+  expandedSegments,
+  onTogglePassingSegment,
   onSelectStation,
 }: LiveTimelineProps) {
   const catColor = route.source === 'ntes' ? '#34d399' : '#fbbf24';
   const last = route.stops.length - 1;
   const rows = [];
   let prevArrDayOffset: number | null = null;
+
+  // Count the non-halting stops between each visible (halting) stop and the next one.
+  const passingAfter: number[] = new Array(last + 1).fill(0);
+  for (let i = 0; i <= last; i += 1) {
+    if (!(i === 0 || i === last || route.stops[i].halt)) continue;
+    let j = i + 1;
+    while (j < last && !route.stops[j].halt) j += 1;
+    passingAfter[i] = Math.max(0, j - i - 1);
+  }
+  let ownerHalt = -1;
 
   const runByCode = new Map<string, NtesRunStop[]>();
   if (runStops) {
@@ -812,6 +844,10 @@ const LiveRouteTimeline = memo(function LiveRouteTimeline({
 
   for (let i = 0; i <= last; i++) {
     const stop = route.stops[i];
+    // Origin/destination are always shown; interior non-halting points collapse per segment.
+    const isPassing = !stop.halt && i > 0 && i < last;
+    if (!isPassing) ownerHalt = i;
+    if (isPassing && !expandedSegments.has(ownerHalt)) continue;
     const schedArrAbs = originDepAbsMin + stop.arrOff;
     const schedDepAbs = originDepAbsMin + stop.depOff;
     const hit = hits[i];
@@ -936,6 +972,14 @@ const LiveRouteTimeline = memo(function LiveRouteTimeline({
                 Next
               </span>
             )}
+            {isPassing && (
+              <span
+                title="This train does not halt here"
+                className="shrink-0 rounded border border-white/10 bg-white/[0.03] px-1 py-px text-[8px] font-semibold uppercase tracking-wider text-white/35"
+              >
+                Pass
+              </span>
+            )}
           </span>
           <span className="mt-0.5 flex items-center gap-1.5 font-mono text-[9.5px] text-white/35">
             <span>{stop.code}</span>
@@ -1009,6 +1053,35 @@ const LiveRouteTimeline = memo(function LiveRouteTimeline({
         )}
       </li>,
     );
+
+    if (!isPassing && (passingAfter[i] ?? 0) > 0) {
+      const count = passingAfter[i];
+      const open = expandedSegments.has(i);
+      rows.push(
+        <li key={`passing-toggle-${i}`}>
+          <div className="flex items-center gap-2 px-4 py-0.5 lg:px-5">
+            <span className="h-px flex-1 bg-white/[0.07]" />
+            <button
+              type="button"
+              onClick={() => onTogglePassingSegment(i)}
+              aria-expanded={open}
+              title={
+                open
+                  ? 'Hide stations where this train does not halt'
+                  : 'Show stations where this train does not halt'
+              }
+              className="inline-flex shrink-0 items-center gap-1 rounded-full border border-white/10 bg-white/[0.03] px-2 py-0.5 text-[8.5px] font-semibold uppercase tracking-wider text-white/45 transition hover:bg-white/10 hover:text-white/80"
+            >
+              <ChevronDown
+                className={`h-2.5 w-2.5 transition-transform ${open ? 'rotate-180' : ''}`}
+              />
+              {open ? 'Hide' : 'Show'} {count} station{count === 1 ? '' : 's'} between
+            </button>
+            <span className="h-px flex-1 bg-white/[0.07]" />
+          </div>
+        </li>,
+      );
+    }
   }
 
   return <ul className="py-1.5">{rows}</ul>;

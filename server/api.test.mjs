@@ -1,6 +1,7 @@
 import { gunzipSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { applyCorsHeaders, createApiHandler } from './api.mjs';
+import { ChartError } from './irctc-charts.mjs';
 
 function mockRes() {
   const headers = {};
@@ -139,6 +140,98 @@ describe('createApiHandler validation and errors', () => {
     expect(res.statusCode).toBe(502);
     expect(res.body).not.toContain('secret');
     expect(res.body).not.toContain('/absolute/path');
+  });
+});
+
+describe('createApiHandler reservation chart route', () => {
+  const chartPayload = {
+    source: 'IRCTC Online Charts',
+    fetchedAt: 1,
+    trainNo: '12951',
+    trainName: 'MUMBAI RAJDHANI',
+    coaches: [],
+    vacantBerths: [],
+    layouts: [],
+  };
+
+  it('validates params and returns chart data', async () => {
+    const chartService = {
+      getChart: async (params) => ({ ...chartPayload, request: params }),
+    };
+    const handle = createApiHandler(service, { chartService });
+
+    const badTrain = mockRes();
+    await handle({ method: 'GET', url: '/api/chart/abc?boarding=NDLS' }, badTrain);
+    expect(badTrain.statusCode).toBe(400);
+
+    const missingBoarding = mockRes();
+    await handle({ method: 'GET', url: '/api/chart/12951?date=2026-12-17' }, missingBoarding);
+    expect(missingBoarding.statusCode).toBe(400);
+
+    const badDate = mockRes();
+    await handle({ method: 'GET', url: '/api/chart/12951?date=31-Feb-2026&boarding=NDLS' }, badDate);
+    expect(badDate.statusCode).toBe(400);
+
+    const ok = mockRes();
+    await handle({ method: 'GET', url: '/api/chart/12951?date=2026-12-17&boarding=ndls' }, ok);
+    expect(ok.statusCode).toBe(200);
+    const body = JSON.parse(ok.body);
+    expect(body.ok).toBe(true);
+    expect(body.request).toEqual({
+      trainNo: '12951',
+      date: '2026-12-17',
+      boardingStation: 'NDLS',
+      includeLayouts: false,
+    });
+
+    const withLayouts = mockRes();
+    await handle({ method: 'GET', url: '/api/chart/12951?date=2026-12-17&boarding=NDLS&layouts=1' }, withLayouts);
+    expect(withLayouts.statusCode).toBe(200);
+    expect(JSON.parse(withLayouts.body).request.includeLayouts).toBe(true);
+
+    const layoutService = {
+      getCoachLayout: async (params) => ({ ...chartPayload, layouts: [], layoutRequest: params }),
+    };
+    const withCoach = createApiHandler(service, { chartService: layoutService });
+    const coachRes = mockRes();
+    await withCoach(
+      { method: 'GET', url: '/api/chart/12951?date=2026-12-17&boarding=NDLS&coach=B1&cls=2A' },
+      coachRes,
+    );
+    expect(coachRes.statusCode).toBe(200);
+    expect(JSON.parse(coachRes.body).layoutRequest).toMatchObject({
+      trainNo: '12951',
+      date: '2026-12-17',
+      boardingStation: 'NDLS',
+      coach: 'B1',
+      classCode: '2A',
+    });
+  });
+
+  it('maps chart errors to their status/code without leaking internals', async () => {
+    const notPrepared = createApiHandler(service, {
+      chartService: {
+        getChart: async () => {
+          throw new ChartError('Chart not prepared', 'not-prepared', 404);
+        },
+      },
+    });
+    const res = mockRes();
+    await notPrepared({ method: 'GET', url: '/api/chart/12951?date=2026-12-17&boarding=NDLS' }, res);
+    expect(res.statusCode).toBe(404);
+    expect(JSON.parse(res.body)).toMatchObject({ ok: false, code: 'not-prepared', error: 'Chart not prepared' });
+
+    const blocked = createApiHandler(service, {
+      chartService: {
+        getChart: async () => {
+          throw new ChartError('IRCTC blocked this request', 'blocked', 502);
+        },
+      },
+    });
+    const blockedRes = mockRes();
+    await blocked({ method: 'GET', url: '/api/chart/12951?date=2026-12-17&boarding=NDLS' }, blockedRes);
+    expect(blockedRes.statusCode).toBe(502);
+    expect(JSON.parse(blockedRes.body).code).toBe('blocked');
   });
 });
 

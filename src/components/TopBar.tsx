@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronDown, Clock3, Gauge, History, RotateCcw, X } from 'lucide-react';
+import { ChevronDown, ClipboardList, Clock3, Gauge, History, RotateCcw, X } from 'lucide-react';
 import type { RadarEngine, Snapshot } from '../lib/engine';
 import {
   DAY_MS,
@@ -25,6 +25,7 @@ interface TopBarProps {
   onSimTime: (ms: number | null) => void;
   onSelectTrain: (id: string) => void;
   onSelectStation: (idx: number) => void;
+  onOpenChart: () => void;
 }
 
 function useMediaQuery(query: string): boolean {
@@ -48,6 +49,7 @@ export function TopBar({
   onSimTime,
   onSelectTrain,
   onSelectStation,
+  onOpenChart,
 }: TopBarProps) {
   const nowMs = simTime ?? clockMs;
   const head = istHeaderClock(nowMs);
@@ -126,6 +128,20 @@ export function TopBar({
           </div>
         )}
 
+        {/* Reservation chart */}
+        {isMdUp && (
+          <button
+            type="button"
+            onClick={onOpenChart}
+            title="Reservation chart & vacant berths"
+            aria-label="Open reservation chart and vacant berths"
+            className="glass pointer-events-auto flex h-12 shrink-0 items-center gap-2 rounded-2xl px-3.5 text-[11.5px] font-medium text-white/70 transition hover:bg-white/[0.06] hover:text-white"
+          >
+            <ClipboardList className="h-4 w-4 text-fuchsia-300/85" />
+            <span>Chart</span>
+          </button>
+        )}
+
         {/* Stats + clock */}
         <div className="glass pointer-events-auto ml-auto flex h-12 shrink-0 items-center rounded-2xl px-0.5 sm:px-1">
           <div className="flex items-center gap-2 px-2 sm:px-2.5" title={statusTitle}>
@@ -182,13 +198,25 @@ export function TopBar({
 
       {/* Search row on small screens */}
       {!isMdUp && (
-        <div className="glass pointer-events-auto flex h-11 items-center rounded-2xl px-1.5">
-          <SearchBox
-            engine={engine}
-            snapshot={snapshot}
-            onSelectTrain={onSelectTrain}
-            onSelectStation={onSelectStation}
-          />
+        <div className="glass pointer-events-auto flex h-11 items-center gap-1 rounded-2xl px-1.5">
+          <div className="min-w-0 flex-1">
+            <SearchBox
+              engine={engine}
+              snapshot={snapshot}
+              onSelectTrain={onSelectTrain}
+              onSelectStation={onSelectStation}
+            />
+          </div>
+          <button
+            type="button"
+            onClick={onOpenChart}
+            title="Reservation chart & vacant berths"
+            aria-label="Open reservation chart and vacant berths"
+            className="flex h-9 shrink-0 items-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.05] px-2.5 text-[10.5px] font-medium text-white/75 transition hover:bg-white/10 hover:text-white"
+          >
+            <ClipboardList className="h-3.5 w-3.5 text-fuchsia-300/85" />
+            <span>Chart</span>
+          </button>
         </div>
       )}
     </header>
