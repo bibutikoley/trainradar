@@ -85,6 +85,7 @@ export function TrainPanel({
   const [freshError, setFreshError] = useState<string | null>(null);
   const appDate = toIstInputValue(appSnapshot.nowMs).slice(0, 10);
   const selectedDate = dateOverride ?? appDate;
+  const isFutureDate = dateOverride !== null && dateOverride > appDate;
   const changeDate = (dateIso: string) => {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(dateIso)) return;
     setDateOverride(dateIso === appDate ? null : dateIso);
@@ -158,10 +159,12 @@ export function TrainPanel({
   const train = freshTrain ?? baseTrain;
   const snapshot = useMemo<Snapshot>(() => {
     if (!dateOverride) return appSnapshot;
-    const timePart = toIstInputValue(appSnapshot.nowMs).slice(10);
+    // Future dates show a scheduled/upcoming view (no journey has started yet),
+    // evaluated at the start of that day rather than "today's clock time" on that day.
+    const timePart = isFutureDate ? 'T00:00' : toIstInputValue(appSnapshot.nowMs).slice(10);
     const targetMs = fromIstInputValue(`${dateOverride}${timePart}`);
     if (targetMs === null) return appSnapshot;
-    const liveTrain = engine.getLive(train, targetMs);
+    const liveTrain = isFutureDate ? null : engine.getLive(train, targetMs);
     const { dayIndex, nowMin } = engine.istNow(targetMs);
     const byId = new Map<string, LiveTrain>();
     if (liveTrain) byId.set(train.id, liveTrain);
@@ -180,7 +183,7 @@ export function TrainPanel({
       haltedCount: liveTrain?.phase === 'halted' ? 1 : 0,
       avgSpeedKmh: liveTrain ? liveTrain.speedKmh : 0,
     };
-  }, [appSnapshot, dateOverride, engine, train]);
+  }, [appSnapshot, dateOverride, engine, isFutureDate, train]);
 
   const live: LiveTrain | null = snapshot.byId.get(train.id) ?? null;
   const isGps = Boolean(live?.live?.gps);
@@ -188,7 +191,7 @@ export function TrainPanel({
   const isLiveSnapshot = snapshot.mode === 'live';
   const isNtesLive = Boolean(live?.live);
   const route: LiveRoute | null = live?.route ?? null;
-  const nextRun = live ? null : engine.nextRun(train, snapshot.nowMs);
+  const nextRun = live ? null : engine.nextRun(train, isFutureDate ? snapshot.nowMs - 1 : snapshot.nowMs);
   const meta = CATEGORIES[train.cat] ?? CATEGORIES[3];
   const origin = engine.stations[train.sourceStation];
   const dest = engine.stations[train.destStation];
@@ -197,7 +200,7 @@ export function TrainPanel({
 
   // NTES stop-level detail (actual/expected times, platforms, coach order).
   const runStartDate = dateOverride ? isoToNtesDate(dateOverride) : live?.live?.startDate;
-  const runEnabled = (isLiveSnapshot && live != null) || Boolean(dateOverride);
+  const runEnabled = (isLiveSnapshot && live != null) || (Boolean(dateOverride) && !isFutureDate);
   const { data: runData, loading: runLoading, error: runError } = useTrainRun(
     train.id,
     runStartDate,
@@ -598,6 +601,47 @@ export function TrainPanel({
                 NTES note: {live.live.excp}
               </div>
             )}
+          </div>
+        ) : isFutureDate ? (
+          <div className="rounded-xl border border-sky-400/20 bg-sky-400/[0.05] p-3">
+            <div className="flex items-center gap-2">
+              <CalendarClock className="h-3.5 w-3.5 text-sky-300/80" />
+              <span className="text-[9.5px] font-bold uppercase tracking-[0.16em] text-sky-200/85">
+                {nextRun && nextRunInfo?.dayOffset === 0
+                  ? 'Scheduled on selected date'
+                  : 'Not scheduled on selected date'}
+              </span>
+            </div>
+            {nextRun && nextRunInfo ? (
+              <p className="mt-2 text-[12.5px] leading-relaxed text-white/75">
+                {nextRunInfo.dayOffset === 0 ? (
+                  <>
+                    Departs{' '}
+                    <span className="font-medium text-white">{nextRunInfo.shortDate.toLowerCase()}</span> at{' '}
+                  </>
+                ) : (
+                  <>
+                    No run on this date. Next departure{' '}
+                    <span className="font-medium text-white">{nextRunInfo.shortDate.toLowerCase()}</span> at{' '}
+                  </>
+                )}
+                <span className="font-mono text-[11.5px] text-white/85">{nextRunInfo.clock} IST</span> from{' '}
+                <span className="font-semibold text-white">{prettyStation(origin[1])}</span>{' '}
+                {(() => {
+                  const until = nextRun.depAbsMin - engine.istNow(appSnapshot.nowMs).nowMin;
+                  return until > 0 ? (
+                    <span className="font-medium text-sky-200/90">({formatEta(until)})</span>
+                  ) : null;
+                })()}
+              </p>
+            ) : (
+              <p className="mt-2 text-[11.5px] leading-relaxed text-white/55">
+                No scheduled departure found for this date.
+              </p>
+            )}
+            <div className="mt-1 text-[10px] leading-snug text-white/40">
+              Scheduled timetable view for the selected date — the journey has not started yet.
+            </div>
           </div>
         ) : nextRun && nextRunInfo ? (
           <div className="rounded-xl border border-white/10 bg-white/[0.035] p-3">
