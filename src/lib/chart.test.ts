@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest';
 import {
   applyCoachOrderToCoaches,
   berthType,
+  buildBerthJourney,
   buildCoachDiagram,
   groupChairRows,
   groupSleeperByBay,
   parseCoachOrder,
+  shiftIsoDate,
   sortByBerthNumber,
   sortColumnTopToBottom,
 } from './chart';
@@ -74,6 +76,88 @@ describe('coach order alignment', () => {
       ['A1', 3],
       ['EXTRA', null],
     ]);
+  });
+});
+
+describe('chart date helpers', () => {
+  it('shifts ISO dates across month/year boundaries', () => {
+    expect(shiftIsoDate('2026-12-31', 1)).toBe('2027-01-01');
+    expect(shiftIsoDate('2026-01-01', -1)).toBe('2025-12-31');
+    expect(shiftIsoDate('2026-03-01', -1)).toBe('2026-02-28');
+    expect(shiftIsoDate('bad', 1)).toBe('bad');
+  });
+});
+
+describe('berth journey timeline', () => {
+  const order = ['MMCT', 'ST', 'ADI', 'KOTA', 'JP', 'NDLS'];
+
+  function chartBerth(overrides: Partial<ChartBerth> = {}): ChartBerth {
+    return {
+      berthNo: 12,
+      berthCode: 'L',
+      enable: true,
+      damaged: false,
+      cabinCoupeNo: '2',
+      status: 'partial',
+      vacantWindows: [],
+      segments: [],
+      ...overrides,
+    };
+  }
+
+  it('returns a full-journey vacant segment when there are no bookings', () => {
+    expect(buildBerthJourney(chartBerth(), 'MMCT', 'NDLS', order)).toEqual([
+      { kind: 'vacant', from: 'MMCT', to: 'NDLS', quota: '' },
+    ]);
+  });
+
+  it('orders multiple bookings and fills implicit vacant gaps between them', () => {
+    const berth = chartBerth({
+      segments: [
+        { occupancy: true, from: 'ADI', to: 'KOTA', quota: 'GN' },
+        { occupancy: true, from: 'JP', to: 'NDLS', quota: 'TQ' },
+        { occupancy: true, from: 'MMCT', to: 'ST', quota: 'GN' },
+      ],
+    });
+    expect(buildBerthJourney(berth, 'MMCT', 'NDLS', order)).toEqual([
+      { kind: 'booked', from: 'MMCT', to: 'ST', quota: 'GN' },
+      { kind: 'vacant', from: 'ST', to: 'ADI', quota: '' },
+      { kind: 'booked', from: 'ADI', to: 'KOTA', quota: 'GN' },
+      { kind: 'vacant', from: 'KOTA', to: 'JP', quota: '' },
+      { kind: 'booked', from: 'JP', to: 'NDLS', quota: 'TQ' },
+    ]);
+  });
+
+  it('keeps explicit vacant and blocked segments in order and merges adjacent vacancy', () => {
+    const berth = chartBerth({
+      segments: [
+        { occupancy: true, from: 'MMCT', to: 'ST', quota: 'GN' },
+        { occupancy: false, from: 'ST', to: 'ADI', quota: 'GN' },
+        { occupancy: false, from: 'ADI', to: 'KOTA', quota: 'GNRS' },
+        { occupancy: true, from: 'KOTA', to: 'NDLS', quota: 'GN' },
+      ],
+    });
+    expect(buildBerthJourney(berth, 'MMCT', 'NDLS', order)).toEqual([
+      { kind: 'booked', from: 'MMCT', to: 'ST', quota: 'GN' },
+      { kind: 'vacant', from: 'ST', to: 'ADI', quota: 'GN' },
+      { kind: 'blocked', from: 'ADI', to: 'KOTA', quota: 'GNRS' },
+      { kind: 'booked', from: 'KOTA', to: 'NDLS', quota: 'GN' },
+    ]);
+  });
+
+  it('falls back to IRCTC segment order without a route order, and hides disabled berths', () => {
+    const berth = chartBerth({
+      segments: [
+        { occupancy: true, from: 'JP', to: 'NDLS', quota: 'GN' },
+        { occupancy: true, from: 'MMCT', to: 'ST', quota: 'GN' },
+      ],
+    });
+    expect(buildBerthJourney(berth, 'MMCT', 'NDLS', [])).toEqual([
+      { kind: 'booked', from: 'JP', to: 'NDLS', quota: 'GN' },
+      { kind: 'booked', from: 'MMCT', to: 'ST', quota: 'GN' },
+    ]);
+    expect(buildBerthJourney(chartBerth({ enable: false }), 'MMCT', 'NDLS', order)).toEqual([]);
+    expect(buildBerthJourney(chartBerth({ damaged: true }), 'MMCT', 'NDLS', order)).toEqual([]);
   });
 });
 

@@ -3,11 +3,18 @@ import { ArrowRight, ChevronDown, Info, RefreshCw, Search, TrainFront, X } from 
 import { fetchCoachLayout, fetchReservationChart, fetchTrainRun } from '../lib/api';
 import type { RadarEngine } from '../lib/engine';
 import { prettyStation } from '../lib/format';
-import { berthType, applyCoachOrderToCoaches, buildCoachDiagram, classLabel } from '../lib/chart';
+import {
+  applyCoachOrderToCoaches,
+  berthType,
+  buildBerthJourney,
+  buildCoachDiagram,
+  classLabel,
+  shiftIsoDate,
+  type BerthJourneyStep,
+} from '../lib/chart';
 import { radarToNtesStationCode } from '../lib/live';
 import type {
   ChartBerth,
-  ChartBerthSegment,
   ChartCoach,
   ChartCoachLayout,
   ChartVacantBerth,
@@ -172,6 +179,7 @@ export function ChartPanel({
   const trainBoxRef = useRef<HTMLDivElement | null>(null);
   const boardingBoxRef = useRef<HTMLDivElement | null>(null);
   const panelRef = useRef<HTMLElement | null>(null);
+  const berthDetailRef = useRef<HTMLDivElement | null>(null);
   const previousTrainRef = useRef(defaultTrainNo.trim());
   const autoBoardingRef = useRef<string | null>(null);
 
@@ -505,37 +513,48 @@ export function ChartPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    const t = trainNo.trim();
-    const rawBoarding = radarToNtesStationCode(boarding);
+  const resolveBoardingCode = (input: string): string => {
+    const rawBoarding = radarToNtesStationCode(input);
     const compact = compactStationText(rawBoarding);
-    let b = '';
-    if (rawBoarding) {
-      const routeMatch = routeOptions.find(
-        (option) =>
-          option.code.toUpperCase() === rawBoarding ||
-          compactStationText(option.code) === compact ||
-          compactStationText(option.name) === compact,
-      );
-      if (routeMatch) {
-        b = routeMatch.code;
-      } else if (/^[A-Z0-9]{1,10}$/.test(rawBoarding)) {
-        b = rawBoarding;
-      } else if (compact) {
-        for (const station of engine.stations) {
-          const code = String(station[0] || '').trim().toUpperCase();
-          if (
-            compactStationText(code) === compact ||
-            compactStationText(radarToNtesStationCode(code)) === compact ||
-            compactStationText(String(station[1] || '')) === compact
-          ) {
-            b = radarToNtesStationCode(code);
-            break;
-          }
+    if (!rawBoarding) return '';
+    const routeMatch = routeOptions.find(
+      (option) =>
+        option.code.toUpperCase() === rawBoarding ||
+        compactStationText(option.code) === compact ||
+        compactStationText(option.name) === compact,
+    );
+    if (routeMatch) return routeMatch.code;
+    if (/^[A-Z0-9]{1,10}$/.test(rawBoarding)) return rawBoarding;
+    if (compact) {
+      for (const station of engine.stations) {
+        const code = String(station[0] || '').trim().toUpperCase();
+        if (
+          compactStationText(code) === compact ||
+          compactStationText(radarToNtesStationCode(code)) === compact ||
+          compactStationText(String(station[1] || '')) === compact
+        ) {
+          return radarToNtesStationCode(code);
         }
       }
     }
+    return '';
+  };
+
+  // Changing the journey date reloads the current train/boarding chart immediately.
+  const changeJourneyDate = (nextDate: string) => {
+    if (!nextDate) return;
+    setDate(nextDate);
+    const t = trainNo.trim();
+    const b = resolveBoardingCode(boarding);
+    if (/^\d{4,6}$/.test(t) && /^[A-Z0-9]{1,10}$/.test(b)) {
+      void load(t, nextDate, b);
+    }
+  };
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    const t = trainNo.trim();
+    const b = resolveBoardingCode(boarding);
     if (!/^\d{4,6}$/.test(t)) {
       setError('Pick a train from the list or enter a 4–6 digit train number (e.g. 12951).');
       setErrorCode('input');
@@ -699,10 +718,46 @@ export function ChartPanel({
     );
   }, [selectedLayout, selectedBerthNo]);
 
-  const selectedVacantRows = useMemo(
-    () => (selectedCoach ? filteredVacant.filter((v) => v.coachName === selectedCoach) : []),
-    [filteredVacant, selectedCoach],
-  );
+  // Route station order (current NTES schedule first) for ordering berth segments and
+  // filling in implicit vacant gaps between bookings.
+  const routeStationOrder = useMemo(() => {
+    const t = (data?.request?.trainNo || data?.trainNo || trainNo || '').trim();
+    if (!t) return [];
+    const live = schedules?.[t];
+    if (live && Array.isArray(live.st) && live.st.length > 0) {
+      return live.st.map((stop) => radarToNtesStationCode(String(stop[0] || '')));
+    }
+    const train = engine.byId.get(t);
+    if (!train) return [];
+    const out: string[] = [];
+    for (let i = 0; i < train.stopCount; i += 1) {
+      const station = engine.stations[train.stationIds[i]];
+      if (station) out.push(radarToNtesStationCode(String(station[0] || '')));
+    }
+    return out;
+  }, [engine, schedules, data?.request?.trainNo, data?.trainNo, trainNo]);
+
+  const activeJourney = useMemo<BerthJourneyStep[]>(() => {
+    if (!activeBerth || !data) return [];
+    return buildBerthJourney(
+      activeBerth,
+      data.from,
+      data.to || data.destinationStation,
+      routeStationOrder,
+    );
+  }, [activeBerth, data, routeStationOrder]);
+  const journeySummary = useMemo(() => {
+    let booked = 0;
+    let vacant = 0;
+    let blocked = 0;
+    for (const step of activeJourney) {
+      if (step.kind === 'booked') booked += 1;
+      else if (step.kind === 'vacant') vacant += 1;
+      else blocked += 1;
+    }
+    return { booked, vacant, blocked };
+  }, [activeJourney]);
+
   const statusCounts = useMemo(() => {
     const counts = { vacant: 0, partial: 0, occupied: 0, disabled: 0 };
     if (selectedLayout) for (const b of selectedLayout.berths) counts[b.status] += 1;
@@ -723,34 +778,42 @@ export function ChartPanel({
   const totalWholeJourneyVacant = filteredCoaches.reduce((sum, c) => sum + (c.vacantBerths ?? 0), 0);
   const chartPrepared = data?.chartStatus?.chartPrepared !== false && coaches.length > 0;
 
-  const segmentLine = (seg: ChartBerthSegment, index: number) => {
-    const reserved = !seg.occupancy && seg.quota === 'GNRS';
-    const occupied = seg.occupancy;
-    const cls = occupied
-      ? 'border-rose-400/20 bg-rose-400/[0.06] text-rose-100/80'
-      : reserved
-        ? 'border-amber-300/20 bg-amber-300/[0.06] text-amber-100/75'
-        : 'border-emerald-400/20 bg-emerald-400/[0.06] text-emerald-100/80';
+  const journeyStepLine = (step: BerthJourneyStep, index: number) => {
+    const fromName = stationName(step.from);
+    const toName = stationName(step.to);
+    const cls =
+      step.kind === 'booked'
+        ? 'border-rose-400/20 bg-rose-400/[0.06] text-rose-100/80'
+        : step.kind === 'blocked'
+          ? 'border-amber-300/20 bg-amber-300/[0.06] text-amber-100/75'
+          : 'border-emerald-400/20 bg-emerald-400/[0.06] text-emerald-100/80';
+    const label = step.kind === 'booked' ? 'Booked' : step.kind === 'blocked' ? 'Blocked' : 'Vacant';
+    const description =
+      step.kind === 'booked'
+        ? `Occupied from ${fromName} (${step.from}) to ${toName} (${step.to})`
+        : step.kind === 'blocked'
+          ? `Reserved/blocked from ${fromName} (${step.from}) to ${toName} (${step.to})`
+          : `Vacant from ${fromName} (${step.from}) to ${toName} (${step.to})`;
     return (
       <li
-        key={`${seg.from}-${seg.to}-${seg.quota}-${index}`}
-        className={`flex flex-wrap items-center gap-x-1.5 gap-y-1 rounded-lg border px-2 py-1.5 text-[10.5px] leading-snug ${cls}`}
+        key={`${step.kind}-${step.from}-${step.to}-${index}`}
+        className={`rounded-lg border px-2 py-1.5 text-[10.5px] leading-snug ${cls}`}
       >
-        <span className="font-semibold">
-          {occupied ? 'Boards' : reserved ? 'Blocked' : 'Vacant'}
-        </span>
-        <span className="font-mono text-white/80">{seg.from}</span>
-        <ArrowRight className="h-2.5 w-2.5 shrink-0 opacity-50" />
-        <span className="font-mono text-white/80">{seg.to}</span>
-        <span className="min-w-0 truncate text-white/40">
-          {stationName(seg.from)} → {stationName(seg.to)}
-        </span>
-        {occupied && <span className="text-white/45">passenger de-boards at {seg.to}</span>}
-        {seg.quota && (
-          <span className="ml-auto shrink-0 rounded border border-current/25 px-1 py-px font-mono text-[8px] uppercase tracking-wider opacity-75">
-            {seg.quota}
+        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
+          <span className="grid h-4 w-4 shrink-0 place-items-center rounded-full border border-current/30 font-mono text-[8px] opacity-70">
+            {index + 1}
           </span>
-        )}
+          <span className="font-semibold">{label}</span>
+          <span className="font-mono text-white/85">{step.from}</span>
+          <ArrowRight className="h-2.5 w-2.5 shrink-0 opacity-50" />
+          <span className="font-mono text-white/85">{step.to}</span>
+          {step.quota && (
+            <span className="ml-auto shrink-0 rounded border border-current/25 px-1 py-px font-mono text-[8px] uppercase tracking-wider opacity-75">
+              {step.quota}
+            </span>
+          )}
+        </div>
+        <div className="mt-0.5 pl-5 text-[10px] leading-snug text-white/55">{description}</div>
       </li>
     );
   };
@@ -761,7 +824,12 @@ export function ChartPanel({
       <button
         key={`${berth.berthNo}-${berth.berthCode}`}
         type="button"
-        onClick={() => setSelectedBerthNo(String(berth.berthNo))}
+        onClick={() => {
+          setSelectedBerthNo(String(berth.berthNo));
+          window.setTimeout(() => {
+            berthDetailRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          }, 40);
+        }}
         title={`Berth ${berth.berthNo} · ${berthType(berth.berthCode)} · ${statusPill(berth.status).label}`}
         className={`${berthTileClass(berth.status, active)} min-h-[34px] w-full`}
       >
@@ -932,16 +1000,45 @@ export function ChartPanel({
               )}
             </div>
             <label className="flex min-w-0 flex-col gap-1">
-              <span className="text-[8.5px] font-semibold uppercase tracking-[0.16em] text-white/40">
-                Journey date
+              <span className="flex items-center justify-between gap-2 text-[8.5px] font-semibold uppercase tracking-[0.16em] text-white/40">
+                <span>Journey date</span>
+                {date && date !== todayIstIso() && (
+                  <button
+                    type="button"
+                    onClick={() => changeJourneyDate(todayIstIso())}
+                    className="text-[8px] font-semibold uppercase tracking-wider text-fuchsia-300/70 transition hover:text-fuchsia-200"
+                  >
+                    Today
+                  </button>
+                )}
               </span>
-              <input
-                type="date"
-                value={date}
-                onChange={(e) => setDate(e.target.value)}
-                aria-label="Journey date"
-                className="h-9 w-full rounded-lg border border-white/10 bg-white/[0.05] px-2 font-mono text-[11.5px] text-white outline-none transition [color-scheme:dark] focus:border-fuchsia-400/50 focus:bg-white/[0.07]"
-              />
+              <span className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => changeJourneyDate(shiftIsoDate(date, -1))}
+                  aria-label="Previous day"
+                  title="Previous day"
+                  className="grid h-9 w-7 shrink-0 place-items-center rounded-lg border border-white/10 bg-white/[0.05] text-[14px] leading-none text-white/60 transition hover:bg-white/10 hover:text-white active:scale-95"
+                >
+                  ‹
+                </button>
+                <input
+                  type="date"
+                  value={date}
+                  onChange={(e) => changeJourneyDate(e.target.value)}
+                  aria-label="Journey date"
+                  className="h-9 min-w-0 flex-1 rounded-lg border border-white/10 bg-white/[0.05] px-1.5 font-mono text-[11.5px] text-white outline-none transition [color-scheme:dark] focus:border-fuchsia-400/50 focus:bg-white/[0.07]"
+                />
+                <button
+                  type="button"
+                  onClick={() => changeJourneyDate(shiftIsoDate(date, 1))}
+                  aria-label="Next day"
+                  title="Next day"
+                  className="grid h-9 w-7 shrink-0 place-items-center rounded-lg border border-white/10 bg-white/[0.05] text-[14px] leading-none text-white/60 transition hover:bg-white/10 hover:text-white active:scale-95"
+                >
+                  ›
+                </button>
+              </span>
             </label>
             <div ref={boardingBoxRef} className="relative flex min-w-0 flex-col gap-1">
               <span className="text-[8.5px] font-semibold uppercase tracking-[0.16em] text-white/40">
@@ -1419,9 +1516,7 @@ export function ChartPanel({
                                       ) : (
                                         <div
                                           className={`grid w-full gap-1 ${
-                                            group.mainColumns.length > 1
-                                              ? 'grid-cols-2'
-                                              : 'mx-auto max-w-[46%] grid-cols-1'
+                                            group.mainColumns.length > 1 ? 'grid-cols-2' : 'grid-cols-1'
                                           }`}
                                         >
                                           {group.mainColumns.map((column, columnIdx) => (
@@ -1512,7 +1607,10 @@ export function ChartPanel({
                         </div>
 
                         {activeBerth && (
-                          <div className="mt-3 rounded-xl border border-white/[0.08] bg-[#0b101d]/70 p-2.5">
+                          <div
+                            ref={berthDetailRef}
+                            className="mt-3 scroll-mt-4 rounded-xl border border-white/[0.08] bg-[#0b101d]/70 p-2.5"
+                          >
                             <div className="flex flex-wrap items-center gap-2">
                               <span className="font-mono text-[12px] font-semibold text-white/90">
                                 Berth {activeBerth.berthNo}
@@ -1535,27 +1633,43 @@ export function ChartPanel({
                               <p className="mt-2 text-[10.5px] text-white/40">
                                 This berth is disabled or marked damaged in the chart.
                               </p>
+                            ) : activeJourney.length === 0 ? (
+                              <p className="mt-2 text-[10.5px] text-white/40">
+                                No berth segment details are available for this coach.
+                              </p>
                             ) : activeBerth.segments.length === 0 ? (
                               <p className="mt-2 rounded-lg border border-emerald-400/20 bg-emerald-400/[0.05] px-2 py-1.5 text-[10.5px] text-emerald-100/80">
                                 Vacant for the full journey ({data.from} → {data.to || data.destinationStation}).
                               </p>
                             ) : (
-                              <ul className="mt-2 space-y-1">
-                                {activeBerth.segments.map((seg, i) => segmentLine(seg, i))}
-                              </ul>
-                            )}
-                            {activeBerth.vacantWindows.length > 0 && activeBerth.segments.length > 0 && (
-                              <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[9.5px] text-white/40">
-                                <span>Vacant on:</span>
-                                {activeBerth.vacantWindows.map((w, i) => (
-                                  <span
-                                    key={`${w.from}-${w.to}-${i}`}
-                                    className="rounded border border-emerald-400/25 bg-emerald-400/10 px-1.5 py-0.5 font-mono text-[9px] text-emerald-200/85"
-                                  >
-                                    {w.from} → {w.to}
+                              <>
+                                <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[9.5px] text-white/40">
+                                  <span>
+                                    Journey {data.from} → {data.to || data.destinationStation}
                                   </span>
-                                ))}
-                              </div>
+                                  <span>
+                                    {journeySummary.booked} booked segment
+                                    {journeySummary.booked === 1 ? '' : 's'}
+                                  </span>
+                                  {journeySummary.vacant > 0 && (
+                                    <span>
+                                      {journeySummary.vacant} vacant gap
+                                      {journeySummary.vacant === 1 ? '' : 's'}
+                                    </span>
+                                  )}
+                                  {journeySummary.blocked > 0 && (
+                                    <span>{journeySummary.blocked} blocked</span>
+                                  )}
+                                </div>
+                                <ol className="mt-2 space-y-1">
+                                  {activeJourney.map((step, i) => journeyStepLine(step, i))}
+                                </ol>
+                                <p className="mt-1.5 text-[9px] leading-snug text-white/30">
+                                  Segments are shown in journey order. A berth can be booked again after a
+                                  passenger de-boards; vacant gaps are free for that portion of the route.
+                                  No passenger names are included.
+                                </p>
+                              </>
                             )}
                           </div>
                         )}
@@ -1577,31 +1691,6 @@ export function ChartPanel({
                       </div>
                     )}
 
-                    {selectedVacantRows.length > 0 && (
-                      <div className="mt-3 border-t border-white/[0.06] pt-2.5">
-                        <div className="mb-1.5 text-[9px] font-semibold uppercase tracking-[0.16em] text-white/35">
-                          Vacant berths by segment in {selectedCoach}
-                        </div>
-                        <ul className="space-y-1">
-                          {selectedVacantRows.map((v, i) => (
-                            <li
-                              key={`${v.coachName}-${v.berthNumber}-${v.from}-${v.to}-${i}`}
-                              className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-lg border border-emerald-400/15 bg-emerald-400/[0.04] px-2 py-1.5 text-[10px] text-emerald-100/80"
-                            >
-                              <span className="font-mono font-semibold">
-                                {v.berthNumber ?? '?'}
-                              </span>
-                              <span className="text-white/40">
-                                {berthType(v.berthCode) || v.berthCode}
-                              </span>
-                              <span className="ml-auto font-mono text-white/75">
-                                {v.from} → {v.to}
-                              </span>
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
                   </div>
                 </>
               )}

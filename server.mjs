@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import { applyCorsHeaders, createApiHandler } from './server/api.mjs';
 import { LiveService } from './server/live-service.mjs';
+import { TimetableRefreshService } from './server/timetable-refresh.mjs';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 
@@ -48,11 +49,21 @@ if (!fs.existsSync(path.join(distDir, 'index.html'))) {
   process.exit(1);
 }
 
+const timetableCachePath = process.env.TIMETABLE_CACHE_PATH || path.join(root, '.cache/extra-trains.json');
+const timetableSeedPath = path.join(root, 'public/data/extra-trains.json');
 const service = new LiveService({
   radarDataPath: process.env.RADAR_DATA_PATH || path.join(root, 'public/data/radar.json'),
   cachePath: process.env.LIVE_CACHE_PATH || path.join(root, '.cache/live-state.json'),
+  extraTrainNumbersPath: timetableCachePath,
+  extraTrainNumbersSeedPath: timetableSeedPath,
 }).start();
-const handleApi = createApiHandler(service);
+const timetableRefresh = new TimetableRefreshService({
+  radarDataPath: process.env.RADAR_DATA_PATH || path.join(root, 'public/data/radar.json'),
+  cachePath: timetableCachePath,
+  seedPath: timetableSeedPath,
+  onUpdate: (numbers) => service.setExtraTrainNumbers(numbers),
+}).start();
+const handleApi = createApiHandler(service, { timetableRefresh });
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',

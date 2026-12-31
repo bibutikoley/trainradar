@@ -285,6 +285,16 @@ export async function fetchStationBoard(code, hours, opts) {
   return ntesCall('TrainsAtStationJson', { jStation: code, nHr: hours, jToStation: '' }, opts);
 }
 
+/** Raw FindTrainJson search response (directory lookup; query must be >= 3 chars). */
+export async function fetchTrainSearch(query, opts) {
+  return ntesCall('FindTrainJson', { trainNo: query }, opts);
+}
+
+/** Raw GetTrainSchedule response for a train's current schedule. */
+export async function fetchTrainSchedule(trainNo, opts) {
+  return ntesCall('GetTrainSchedule', { trainNo, startDate: '' }, opts);
+}
+
 // ---------- normalizers (raw NTES -> compact client payloads) ----------
 
 export const MAX_STALE_EVENT_AGE_MIN = 12 * 60;

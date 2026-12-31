@@ -154,6 +154,7 @@ export function createApiHandler(service, options = {}) {
     256,
   );
   const chartService = options.chartService || createChartService();
+  const timetableRefresh = options.timetableRefresh || null;
   let upstreamInFlight = 0;
 
   const clientIp = (req) => {
@@ -193,7 +194,10 @@ export function createApiHandler(service, options = {}) {
     }
 
     const isUpstreamRoute =
-      pathname.startsWith('/api/train/') || pathname.startsWith('/api/station/') || pathname.startsWith('/api/chart/');
+      pathname.startsWith('/api/train/') ||
+      pathname.startsWith('/api/station/') ||
+      pathname.startsWith('/api/chart/') ||
+      pathname.startsWith('/api/schedule/');
     if (pathname !== '/api/health') {
       const limit = rateCheck(clientIp(req), isUpstreamRoute);
       if (!limit.allowed) {
@@ -211,11 +215,20 @@ export function createApiHandler(service, options = {}) {
 
     try {
       if (pathname === '/api/health') {
-        await sendJson(req, res, 200, service.health(), { corsOrigin });
+        const health = service.health();
+        if (timetableRefresh) health.timetableRefresh = timetableRefresh.status();
+        await sendJson(req, res, 200, health, { corsOrigin });
         return true;
       }
       if (pathname === '/api/live') {
         await sendJson(req, res, 200, service.snapshot(), { corsOrigin });
+        return true;
+      }
+      if (pathname === '/api/extra-trains') {
+        const data = timetableRefresh
+          ? timetableRefresh.getData()
+          : { source: 'NTES timetable supplement', updatedAt: null, trains: [] };
+        await sendJson(req, res, 200, { ok: true, ...data }, { corsOrigin, cacheControl: 'public, max-age=30' });
         return true;
       }
       if (pathname === '/api/schedules') {
@@ -308,6 +321,32 @@ export function createApiHandler(service, options = {}) {
               { corsOrigin },
             );
           }
+        } finally {
+          upstreamInFlight -= 1;
+        }
+        return true;
+      }
+
+      const scheduleMatch = /^\/api\/schedule\/([^/]+)$/.exec(pathname);
+      if (scheduleMatch) {
+        const trainNo = decodeParam(scheduleMatch[1]);
+        if (trainNo === null || !/^\d{4,6}$/.test(trainNo)) {
+          await sendJson(req, res, 400, { ok: false, error: 'Invalid train number' }, { corsOrigin });
+          return true;
+        }
+        if (!timetableRefresh) {
+          await sendJson(req, res, 503, { ok: false, error: 'Train schedule lookup unavailable' }, { corsOrigin });
+          return true;
+        }
+        if (upstreamInFlight >= maxUpstreamConcurrent) {
+          res.setHeader('Retry-After', '1');
+          await sendJson(req, res, 503, { ok: false, error: 'Server busy; try again shortly' }, { corsOrigin });
+          return true;
+        }
+        upstreamInFlight += 1;
+        try {
+          const data = await timetableRefresh.getTrainSchedule(trainNo);
+          await sendJson(req, res, data.ok ? 200 : 502, data, { corsOrigin });
         } finally {
           upstreamInFlight -= 1;
         }

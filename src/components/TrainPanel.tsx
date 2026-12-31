@@ -1,7 +1,10 @@
-import { memo, useEffect, useRef, useState, type RefObject } from 'react';
-import { ArrowRight, ChevronDown, Compass, Crosshair, Info, Moon, Radio, TrainFront, X } from 'lucide-react';
+import { memo, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { ArrowRight, CalendarClock, ChevronDown, Compass, Crosshair, Info, Moon, Radio, RefreshCw, TrainFront, X } from 'lucide-react';
+import { shiftIsoDate } from '../lib/chart';
+import { fetchTrainSchedule } from '../lib/api';
 import { CATEGORIES } from '../lib/categories';
-import type { LiveRoute, LiveTrain, RadarEngine, Snapshot, TrainRuntime } from '../lib/engine';
+import { TrainRuntime, type LiveRoute, type LiveTrain, type RadarEngine, type Snapshot } from '../lib/engine';
+import type { ExtraTrainInput } from '../lib/extraTrains';
 import {
   describeAbsMin,
   formatAbsMinClock,
@@ -9,12 +12,14 @@ import {
   formatDuration,
   formatEta,
   formatMinutesAgo,
+  fromIstInputValue,
   prettyStation,
+  toIstInputValue,
   type AbsMinDateLabel,
 } from '../lib/format';
 import { useTrainRun } from '../lib/hooks';
 import { NTES_TO_RADAR_STATION } from '../lib/live';
-import type { DeviceLocationFix, DeviceLocationStatus, NtesRunStop } from '../lib/types';
+import type { DeviceLocationFix, DeviceLocationStatus, NtesRunStop, RawTrain } from '../lib/types';
 
 interface TrainPanelProps {
   engine: RadarEngine;
@@ -31,6 +36,15 @@ interface TrainPanelProps {
 }
 
 const fmtInt = (n: number) => Math.round(n).toLocaleString('en-IN');
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function isoToNtesDate(iso: string): string | undefined {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  if (!m) return undefined;
+  const mon = MONTHS[Number(m[2]) - 1];
+  if (!mon) return undefined;
+  return `${Number(m[3])}-${mon}-${m[1]}`;
+}
 
 /** Compact duration without the "in " prefix: 42m, 1h 05m, 2d 3h. */
 function etaShort(minutes: number): string {
@@ -51,8 +65,8 @@ function lineClamp2(text: string, max = 150): string {
 
 export function TrainPanel({
   engine,
-  train,
-  snapshot,
+  train: baseTrain,
+  snapshot: appSnapshot,
   simulated,
   follow,
   deviceLocation,
@@ -62,6 +76,112 @@ export function TrainPanel({
   onClose,
   onSelectStation,
 }: TrainPanelProps) {
+  // Date picker is local to this train sheet only: it computes a small train-specific
+  // snapshot for the chosen date without touching the app's clock/map, and fetches the
+  // train's current NTES schedule so date changes use fresh data.
+  const [dateOverride, setDateOverride] = useState<string | null>(null);
+  const [freshSchedule, setFreshSchedule] = useState<ExtraTrainInput | null>(null);
+  const [freshLoading, setFreshLoading] = useState(false);
+  const [freshError, setFreshError] = useState<string | null>(null);
+  const appDate = toIstInputValue(appSnapshot.nowMs).slice(0, 10);
+  const selectedDate = dateOverride ?? appDate;
+  const changeDate = (dateIso: string) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateIso)) return;
+    setDateOverride(dateIso === appDate ? null : dateIso);
+  };
+
+  useEffect(() => {
+    if (!dateOverride) {
+      setFreshSchedule(null);
+      setFreshLoading(false);
+      setFreshError(null);
+      return;
+    }
+    let cancelled = false;
+    const ctrl = new AbortController();
+    setFreshSchedule(null);
+    setFreshError(null);
+    setFreshLoading(true);
+    fetchTrainSchedule(baseTrain.id, ctrl.signal)
+      .then((res) => {
+        if (cancelled) return;
+        if (res.ok && res.schedule) {
+          setFreshSchedule(res.schedule);
+          setFreshError(null);
+        } else {
+          setFreshError(res.error || 'Fresh NTES schedule unavailable');
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        if ((err as Error)?.name === 'AbortError') return;
+        setFreshError(err instanceof Error ? err.message : 'Fresh NTES schedule unavailable');
+      })
+      .finally(() => {
+        if (!cancelled) setFreshLoading(false);
+      });
+    return () => {
+      cancelled = true;
+      ctrl.abort();
+    };
+  }, [dateOverride, baseTrain.id]);
+
+  // Rebuild this train's runtime from the fresh NTES schedule when a date override is active.
+  const freshTrain = useMemo(() => {
+    if (!dateOverride || !freshSchedule) return null;
+    const flat: number[] = [];
+    for (const stop of freshSchedule.p) {
+      const code = String(stop?.[0] || '').trim().toUpperCase();
+      const idx = engine.stationIndexForCode(code);
+      if (idx < 0) continue;
+      const arr = Math.max(0, Math.round(Number(stop[1]) || 0));
+      const dep = Math.max(arr, Math.round(Number(stop[2]) || arr));
+      flat.push(idx, arr, dep);
+    }
+    if (flat.length < 6) return null;
+    const raw: RawTrain = {
+      n: baseTrain.id,
+      m: freshSchedule.m || baseTrain.name,
+      t: freshSchedule.t || baseTrain.type,
+      c: freshSchedule.c ?? baseTrain.cat,
+      s: flat[0],
+      d: flat[flat.length - 3],
+      o: freshSchedule.o ?? baseTrain.originTodMin,
+      r: freshSchedule.r ?? baseTrain.days,
+      k: freshSchedule.k ?? Math.max(1, Math.round(baseTrain.totalKm)),
+      u: freshSchedule.u ?? flat[flat.length - 1],
+      p: flat,
+    };
+    return new TrainRuntime(raw, baseTrain.index, engine.stations);
+  }, [dateOverride, freshSchedule, baseTrain, engine]);
+
+  const train = freshTrain ?? baseTrain;
+  const snapshot = useMemo<Snapshot>(() => {
+    if (!dateOverride) return appSnapshot;
+    const timePart = toIstInputValue(appSnapshot.nowMs).slice(10);
+    const targetMs = fromIstInputValue(`${dateOverride}${timePart}`);
+    if (targetMs === null) return appSnapshot;
+    const liveTrain = engine.getLive(train, targetMs);
+    const { dayIndex, nowMin } = engine.istNow(targetMs);
+    const byId = new Map<string, LiveTrain>();
+    if (liveTrain) byId.set(train.id, liveTrain);
+    const counts = [0, 0, 0, 0];
+    if (liveTrain) counts[liveTrain.train.cat] = 1;
+    return {
+      mode: 'timetable',
+      nowMs: targetMs,
+      nowMin,
+      dayIndex,
+      live: liveTrain ? [liveTrain] : [],
+      byId,
+      counts,
+      total: liveTrain ? 1 : 0,
+      movingCount: liveTrain?.phase === 'moving' ? 1 : 0,
+      haltedCount: liveTrain?.phase === 'halted' ? 1 : 0,
+      avgSpeedKmh: liveTrain ? liveTrain.speedKmh : 0,
+    };
+  }, [appSnapshot, dateOverride, engine, train]);
+
   const live: LiveTrain | null = snapshot.byId.get(train.id) ?? null;
   const isGps = Boolean(live?.live?.gps);
   const gpsInfo = live?.live?.gps;
@@ -75,11 +195,13 @@ export function TrainPanel({
   const refDay = snapshot.dayIndex;
   const depAbs = live ? live.originDepAbsMin : nextRun ? nextRun.depAbsMin : refDay * 1440 + train.originTodMin;
 
-  // NTES stop-level detail (actual/expected times, platforms, coach order) for live trains.
+  // NTES stop-level detail (actual/expected times, platforms, coach order).
+  const runStartDate = dateOverride ? isoToNtesDate(dateOverride) : live?.live?.startDate;
+  const runEnabled = (isLiveSnapshot && live != null) || Boolean(dateOverride);
   const { data: runData, loading: runLoading, error: runError } = useTrainRun(
     train.id,
-    live?.live?.startDate,
-    isLiveSnapshot && live != null,
+    runStartDate,
+    runEnabled,
     30_000,
   );
   const run = runData?.ok && runData.run ? runData.run : null;
@@ -310,6 +432,67 @@ export function TrainPanel({
             <span className="h-px w-4 bg-white/15 sm:w-6" />
           </div>
           {srcStationButton(headerDstIdx, headerDstCode, headerDstName, 'right')}
+        </div>
+
+        {/* Date picker: replays the published timetable for the chosen day */}
+        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+          <span className="flex shrink-0 items-center gap-1 text-[8.5px] font-semibold uppercase tracking-[0.14em] text-white/35">
+            <CalendarClock className="h-3 w-3 text-fuchsia-300/70" />
+            Date
+          </span>
+          <button
+            type="button"
+            onClick={() => changeDate(shiftIsoDate(selectedDate, -1))}
+            aria-label="Previous day"
+            title="Previous day"
+            className="grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-white/10 bg-white/[0.04] text-[13px] leading-none text-white/60 transition hover:bg-white/10 hover:text-white active:scale-95"
+          >
+            ‹
+          </button>
+          <input
+            type="date"
+            value={selectedDate}
+            onChange={(e) => changeDate(e.target.value)}
+            aria-label={`View train ${train.id} on date`}
+            title="Changing the date replays the published timetable for that day"
+            className="h-7 min-w-0 rounded-lg border border-white/10 bg-white/[0.05] px-1.5 font-mono text-[10.5px] text-white outline-none transition [color-scheme:dark] focus:border-fuchsia-400/50 focus:bg-white/[0.07]"
+          />
+          <button
+            type="button"
+            onClick={() => changeDate(shiftIsoDate(selectedDate, 1))}
+            aria-label="Next day"
+            title="Next day"
+            className="grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-white/10 bg-white/[0.04] text-[13px] leading-none text-white/60 transition hover:bg-white/10 hover:text-white active:scale-95"
+          >
+            ›
+          </button>
+          {dateOverride && (
+            <>
+              <span
+                className="ml-auto flex items-center gap-1 text-[8.5px] font-medium text-white/40"
+                title={freshError || (freshSchedule ? 'Fresh NTES schedule loaded for this date' : undefined)}
+              >
+                {freshLoading ? (
+                  <>
+                    <RefreshCw className="h-2.5 w-2.5 animate-spin" />
+                    Refreshing…
+                  </>
+                ) : freshError ? (
+                  <span className="text-amber-200/65">Cached schedule</span>
+                ) : freshSchedule ? (
+                  <span className="text-emerald-300/75">Fresh schedule</span>
+                ) : null}
+              </span>
+              <button
+                type="button"
+                onClick={() => setDateOverride(null)}
+                title="Return this train to the app's current date and live status"
+                className="rounded-lg border border-amber-300/25 bg-amber-300/10 px-2 py-1 text-[8.5px] font-semibold uppercase tracking-wider text-amber-200/85 transition hover:bg-amber-300/20"
+              >
+                Reset date
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -546,7 +729,7 @@ export function TrainPanel({
               />
             </div>
 
-            {isNtesLive && (run || runLoading || runError) && (
+            {(isNtesLive || dateOverride) && (run || runLoading || runError) && (
               <div className="rounded-xl border border-white/[0.07] bg-white/[0.025] px-3 py-2 text-[10px] leading-relaxed text-white/55">
                 {run ? (
                   <div className="space-y-1">
@@ -593,7 +776,11 @@ export function TrainPanel({
                     Fetching NTES run details (ETAs, platforms, coach order)…
                   </div>
                 ) : runError ? (
-                  <div className="text-amber-200/65">NTES run details unavailable ({runError}).</div>
+                  <div className="text-amber-200/65">
+                    {dateOverride
+                      ? `No NTES run report for this date (${runError}); showing the current timetable schedule.`
+                      : `NTES run details unavailable (${runError}).`}
+                  </div>
                 ) : null}
               </div>
             )}

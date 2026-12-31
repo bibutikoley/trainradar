@@ -2,6 +2,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { applyCorsHeaders, createApiHandler } from './api.mjs';
 import { LiveService } from './live-service.mjs';
+import { TimetableRefreshService } from './timetable-refresh.mjs';
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 
@@ -12,13 +13,21 @@ const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 export function liveApiPlugin(options = {}) {
   let handlerPromise = null;
   let serviceInstance = null;
+  let refreshInstance = null;
 
   const getHandler = () => {
     if (!handlerPromise) {
       handlerPromise = Promise.resolve().then(() => {
+        const radarDataPath =
+          options.radarDataPath || process.env.RADAR_DATA_PATH || path.join(repoRoot, 'public/data/radar.json');
+        const timetableCachePath =
+          process.env.TIMETABLE_CACHE_PATH || path.join(repoRoot, '.cache/extra-trains.json');
+        const timetableSeedPath = path.join(repoRoot, 'public/data/extra-trains.json');
         const service = new LiveService({
-          radarDataPath: options.radarDataPath || process.env.RADAR_DATA_PATH || path.join(repoRoot, 'public/data/radar.json'),
+          radarDataPath,
           cachePath: options.cachePath || process.env.LIVE_CACHE_PATH || path.join(repoRoot, '.cache/live-state.json'),
+          extraTrainNumbersPath: timetableCachePath,
+          extraTrainNumbersSeedPath: timetableSeedPath,
         });
         service.start();
         if (service.state.fatalError) {
@@ -26,7 +35,13 @@ export function liveApiPlugin(options = {}) {
           throw new Error('Live service failed to start (check RADAR_DATA_PATH)');
         }
         serviceInstance = service;
-        return createApiHandler(service);
+        refreshInstance = new TimetableRefreshService({
+          radarDataPath,
+          cachePath: timetableCachePath,
+          seedPath: timetableSeedPath,
+          onUpdate: (numbers) => service.setExtraTrainNumbers(numbers),
+        }).start();
+        return createApiHandler(service, { timetableRefresh: refreshInstance });
       });
       // Allow a later request to retry service creation if startup failed.
       handlerPromise.catch(() => {
@@ -37,6 +52,8 @@ export function liveApiPlugin(options = {}) {
   };
 
   const stopService = () => {
+    refreshInstance?.stop();
+    refreshInstance = null;
     serviceInstance?.stop();
     serviceInstance = null;
     handlerPromise = null;

@@ -1,4 +1,4 @@
-import type { ChartBerth, ChartCoach } from './types';
+import type { ChartBerth, ChartBerthSegment, ChartCoach } from './types';
 
 export const CLASS_LABELS: Record<string, string> = {
   '1A': 'AC First',
@@ -42,6 +42,17 @@ export function classLabel(code: string): string {
   return CLASS_LABELS[code] ?? code;
 }
 
+/** Shift a YYYY-MM-DD date by whole days; returns the input unchanged if invalid. */
+export function shiftIsoDate(iso: string, days: number): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || '').trim());
+  if (!m) return iso;
+  const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + days));
+  if (!Number.isFinite(dt.getTime())) return iso;
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(
+    dt.getUTCDate(),
+  ).padStart(2, '0')}`;
+}
+
 /** Parse an NTES coach-order string like "ENG-SLRD-GEN-S1-PC-..." into tokens. */
 export function parseCoachOrder(order: string | null | undefined): string[] {
   return String(order || '')
@@ -53,6 +64,95 @@ export function parseCoachOrder(order: string | null | undefined): string[] {
 function coachPositionValue(coach: ChartCoach): number {
   const n = coach.positionFromEngine;
   return n != null && Number.isFinite(n) && n > 0 ? n : Number.MAX_SAFE_INTEGER;
+}
+
+export type BerthJourneyKind = 'booked' | 'vacant' | 'blocked';
+
+export interface BerthJourneyStep {
+  kind: BerthJourneyKind;
+  from: string;
+  to: string;
+  quota: string;
+}
+
+function segmentToJourneyStep(seg: ChartBerthSegment): BerthJourneyStep {
+  const blocked = !seg.occupancy && (seg.quota === 'GNRS' || seg.quota === 'DMGD');
+  return {
+    kind: seg.occupancy ? 'booked' : blocked ? 'blocked' : 'vacant',
+    from: String(seg.from || '').trim().toUpperCase(),
+    to: String(seg.to || '').trim().toUpperCase(),
+    quota: String(seg.quota || '').trim().toUpperCase(),
+  };
+}
+
+/**
+ * Build a complete, chronological journey for one berth: booked segments, vacant
+ * gaps (including implicit gaps between consecutive bookings) and blocked segments.
+ * Uses the route station order to sort and fill gaps; without a usable order it
+ * falls back to the segment order returned by IRCTC.
+ */
+export function buildBerthJourney(
+  berth: ChartBerth,
+  origin: string | null | undefined,
+  destination: string | null | undefined,
+  stationOrder?: string[] | null,
+): BerthJourneyStep[] {
+  if (!berth.enable || berth.damaged) return [];
+  const from = String(origin || '').trim().toUpperCase();
+  const to = String(destination || '').trim().toUpperCase();
+  const steps = (berth.segments ?? [])
+    .map(segmentToJourneyStep)
+    .filter((step) => step.from && step.to);
+  if (steps.length === 0) {
+    return from && to ? [{ kind: 'vacant', from, to, quota: '' }] : [];
+  }
+
+  const order = (stationOrder ?? [])
+    .map((code) => String(code || '').trim().toUpperCase())
+    .filter(Boolean);
+  const rankOf = (code: string) => {
+    const idx = order.indexOf(code);
+    return idx >= 0 ? idx : Number.POSITIVE_INFINITY;
+  };
+  const allOnRoute =
+    order.length > 0 &&
+    steps.every((step) => Number.isFinite(rankOf(step.from)) && Number.isFinite(rankOf(step.to)));
+  if (!allOnRoute) return steps;
+
+  const sorted = steps
+    .map((step, index) => ({ step, index }))
+    .sort((a, b) => rankOf(a.step.from) - rankOf(b.step.from) || a.index - b.index)
+    .map((entry) => entry.step);
+
+  const result: BerthJourneyStep[] = [];
+  const push = (step: BerthJourneyStep) => {
+    const prev = result[result.length - 1];
+    if (prev && prev.kind === 'vacant' && step.kind === 'vacant' && prev.to === step.from) {
+      result[result.length - 1] = { ...prev, to: step.to };
+    } else {
+      result.push(step);
+    }
+  };
+
+  const startRank = Number.isFinite(rankOf(from)) ? rankOf(from) : rankOf(sorted[0].from);
+  let cursor = from && Number.isFinite(rankOf(from)) ? from : sorted[0].from;
+  let cursorRank = startRank;
+  for (const step of sorted) {
+    const fromRank = rankOf(step.from);
+    if (fromRank > cursorRank) {
+      push({ kind: 'vacant', from: cursor, to: step.from, quota: '' });
+    }
+    push(step);
+    const toRank = rankOf(step.to);
+    if (toRank > cursorRank) {
+      cursor = step.to;
+      cursorRank = toRank;
+    }
+  }
+  if (to && Number.isFinite(rankOf(to)) && rankOf(to) > cursorRank) {
+    push({ kind: 'vacant', from: cursor, to, quota: '' });
+  }
+  return result;
 }
 
 /**

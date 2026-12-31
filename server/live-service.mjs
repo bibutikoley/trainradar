@@ -116,6 +116,11 @@ export class LiveService {
   constructor(options = {}) {
     this.radarDataPath = options.radarDataPath;
     this.cachePath = options.cachePath || null;
+    // Optional supplementary timetable (auto-refreshed NTES trains) whose numbers
+    // should also be included in the live sweep / schedule prefetch.
+    this.extraTrainNumbersPath =
+      options.extraTrainNumbersPath || process.env.TIMETABLE_CACHE_PATH || null;
+    this.extraTrainNumbersSeedPath = options.extraTrainNumbersSeedPath || null;
     this.scheduleCachePath =
       options.scheduleCachePath ||
       process.env.NTES_SCHEDULES_CACHE_PATH ||
@@ -238,8 +243,58 @@ export class LiveService {
       numbers.push(no);
     }
     if (numbers.length === 0) throw new Error(`No trains found in ${this.radarDataPath}`);
+    this.baseTrainNumbers = numbers;
+    this.extraTrainNumbers = new Set([
+      ...this.#readExtraTrainNumbers(this.extraTrainNumbersSeedPath),
+      ...this.#readExtraTrainNumbers(this.extraTrainNumbersPath),
+    ]);
+    for (const no of this.extraTrainNumbers) {
+      if (!seen.has(no)) {
+        seen.add(no);
+        numbers.push(no);
+      }
+    }
     this.trainNumbers = numbers;
     this.state.sweep.total = numbers.length;
+  }
+
+  #readExtraTrainNumbers(filePath) {
+    if (!filePath) return [];
+    try {
+      if (!fs.existsSync(filePath)) return [];
+      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+      const out = [];
+      for (const t of parsed?.trains || []) {
+        const no = String(t?.n || '').trim();
+        if (/^\d{1,6}$/.test(no)) out.push(no);
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  }
+
+  /** Replace the supplementary train-number set (called when timetable refresh completes). */
+  setExtraTrainNumbers(numbers) {
+    const valid = new Set();
+    for (const n of numbers || []) {
+      const no = String(n || '').trim();
+      if (/^\d{1,6}$/.test(no)) valid.add(no);
+    }
+    if (!this.baseTrainNumbers) {
+      this.extraTrainNumbers = valid;
+      return;
+    }
+    this.extraTrainNumbers = valid;
+    const merged = [];
+    const seen = new Set();
+    for (const no of [...this.baseTrainNumbers, ...valid]) {
+      if (seen.has(no)) continue;
+      seen.add(no);
+      merged.push(no);
+    }
+    this.trainNumbers = merged;
+    this.state.sweep.total = merged.length;
   }
 
   #loadCacheSync() {

@@ -9,6 +9,8 @@ import { StationPanel } from './components/StationPanel';
 import { TopBar } from './components/TopBar';
 import { TrainPanel } from './components/TrainPanel';
 import { RadarEngine } from './lib/engine';
+import { mergeExtraTrains } from './lib/extraTrains';
+import { fetchExtraTrains } from './lib/api';
 import { useDeviceLocation, useLiveFeed, useLiveSchedules } from './lib/hooks';
 import { deriveTracker, feedIsReady, radarToNtesStationCode } from './lib/live';
 import type { BasemapKey, RadarData } from './lib/types';
@@ -135,9 +137,16 @@ export default function App() {
 
     (async () => {
       try {
-        const res = await fetch(DATA_URL, { signal: ctrl.signal });
+        const [res, extra] = await Promise.all([
+          fetch(DATA_URL, { signal: ctrl.signal }),
+          fetchExtraTrains(ctrl.signal).catch((err) => {
+            if ((err as Error)?.name === 'AbortError') throw err;
+            return null;
+          }),
+        ]);
         if (!res.ok) throw new Error(`HTTP ${res.status} while fetching ${DATA_URL}`);
-        const data = (await res.json()) as RadarData;
+        const rawData = (await res.json()) as RadarData;
+        const data = mergeExtraTrains(rawData, extra);
         if (cancelled) return;
         setLoadStage(
           `Plotting ${data.trains.length.toLocaleString('en-IN')} trains across ${data.stations.length.toLocaleString('en-IN')} stations…`,

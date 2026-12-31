@@ -1,0 +1,35 @@
+{
+  "source": "NTES ShowFullRunJson (run 28-Dec-2026) for trains introduced after the open timetable dataset snapshot",
+  "trains": [
+    {
+      "n": "22544",
+      "m": "Lal Kuan - Bandra Terminus Weekly SF Express",
+      "t": "SF",
+      "c": 1,
+      "o": 465,
+      "r": 2,
+      "k": 1492,
+      "u": 1485,
+      "p": [
+        ["LKU", 0, 0],
+        ["RUPC", 45, 50],
+        ["RMU", 95, 100],
+        ["MB", 140, 145],
+        ["AMRO", 175, 177],
+        ["HPU", 225, 230],
+        ["GZB", 293, 295],
+        ["NZM", 350, 365],
+        ["MTJ", 485, 490],
+        ["BTE", 513, 515],
+        ["SWM", 628, 630],
+        ["KOTA", 705, 715],
+        ["RTM", 945, 950],
+        ["BRC", 1155, 1163],
+        ["ST", 1265, 1270],
+        ["VAPI", 1328, 1330],
+        ["BVI", 1423, 1425],
+        ["BDTS", 1485, 1485]
+      ]
+    }
+  ]
+}

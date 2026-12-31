@@ -5,6 +5,7 @@ import type {
   StationBoardResponse,
   TrainRunResponse,
 } from './types';
+import type { ExtraTrainInput, ExtraTrainsFile } from './extraTrains';
 
 // VITE_API_BASE points the SPA at a separately hosted backend (e.g. https://api.example.com).
 // Empty keeps same-origin relative /api/... requests for dev, preview and server.mjs.
@@ -55,6 +56,49 @@ export function fetchStationBoard(
   const q = new URLSearchParams({ hours: String(hours) });
   if (name) q.set('name', name);
   return getJson<StationBoardResponse>(`${API_BASE}/api/station/${encodeURIComponent(code)}?${q.toString()}`, signal);
+}
+
+export async function fetchExtraTrains(signal?: AbortSignal): Promise<ExtraTrainsFile | null> {
+  // Prefer the server's auto-refreshed NTES supplement; fall back to the bundled
+  // static seed file when the SPA is hosted without the backend.
+  try {
+    const res = await fetch(`${API_BASE}/api/extra-trains`, {
+      signal,
+      headers: { Accept: 'application/json' },
+    });
+    if (res.ok) {
+      const body = (await res.json()) as (ExtraTrainsFile & { ok?: boolean }) | null;
+      if (body && Array.isArray(body.trains) && body.trains.length > 0) return body;
+    }
+  } catch (err) {
+    if ((err as Error)?.name === 'AbortError') throw err;
+  }
+  try {
+    const res = await fetch(`${import.meta.env.BASE_URL}data/extra-trains.json`, { signal });
+    if (!res.ok) return null;
+    return (await res.json()) as ExtraTrainsFile;
+  } catch (err) {
+    if ((err as Error)?.name === 'AbortError') throw err;
+    return null;
+  }
+}
+
+export interface TrainScheduleResponse {
+  ok: boolean;
+  source?: string;
+  fetchedAt?: number;
+  schedule?: ExtraTrainInput;
+  error?: string;
+}
+
+export async function fetchTrainSchedule(
+  trainNo: string,
+  signal?: AbortSignal,
+): Promise<TrainScheduleResponse> {
+  return getJson<TrainScheduleResponse>(
+    `${API_BASE}/api/schedule/${encodeURIComponent(trainNo)}`,
+    signal,
+  );
 }
 
 export function fetchReservationChart(
